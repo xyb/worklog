@@ -1439,6 +1439,7 @@ Common examples:
   wl day -t work               # only the work bucket (-t/--tag, AND; -t personal too)
   wl day --by project          # regroup (default --by plan = planned/unplanned; --by priority)
   wl day --log-tail 1          # logs default to last 3/task (--all-logs / --no-logs / --log-format full)
+  wl day --overview --limit 5  # bounded summary: full counts, check-ins, goal, top open tasks, recap preview
 
 End-of-day flow: wl day → review → wl recap "..." to write the summary.
 
@@ -1453,6 +1454,10 @@ More: `wl help day` · `wl help planning` (the optional per-level planning caden
                     help="expand at most the latest N logs per task (default 3, middle elided)")
     dy.add_argument("--all-logs", action="store_true",
                     help="full log expansion, no elision (overrides default tail=3)")
+    dy.add_argument("--overview", action="store_true",
+                    help="bounded day overview: full-set planned/unplanned + check-in counts, goal, limited open tasks with IDs, and recap preview")
+    dy.add_argument("--limit", type=int, metavar="N",
+                    help="with --overview: max open tasks to list (default 10, 0 = all)")
 
     g = add_cmd(sub, "goal", cmd_goal_group, default_verb=("today", frozenset(("today", "set", "ls", "rm"))),
         parents=[output_parent],

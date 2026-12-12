@@ -455,3 +455,170 @@ class TestDayMetricCarrierBodies:
         _, out, _ = cli("--color", "never", "day")
         assert "· actual progress note" in out
         assert "[pullups] 12" in out
+
+
+class TestDayOverview:
+    """Explicit bounded day overview (`wl day --overview`): full-set counts, check-in/goal
+    semantics, bounded open tasks with real IDs and omission count, recap preview with
+    read-only expansion, reduced query reads, and backward compatibility."""
+
+    def _seed_day(self, cli, target="2026-06-15"):
+        """Populate an isolated day fixture with planned/unplanned, priorities, habit check-in,
+        goal + targets, and a long recap."""
+        # 12 planned tasks (3 DONE, 9 open: 6 A, 2 B, 1 C)
+        for i in range(1, 13):
+            pri = "A" if i <= 7 else ("B" if i <= 10 else "C")
+            cli("add", f"Planned task {i:02d} with scope details", "-p", pri, "-t", "work", "--sched", target)
+        # mark 3 planned tasks DONE (#1 A, #8 B, #11 C)
+        for nid in (1, 8, 11):
+            cli("log", str(nid), f"finished task {nid}", "--date", target)
+            cli("done", str(nid))
+        # add extra logs to some open tasks to verify overview skips log bodies
+        for nid in (2, 3, 4):
+            for k in range(4):
+                cli("log", str(nid), f"verbose progress note {k} " + ("x" * 120), "--date", target, "--keep-status")
+        # 3 unplanned tasks logged on target (1 DONE, 2 open)
+        cli("add", "Unplanned bugfix", "-p", "A", "-t", "work")       # #13
+        cli("log", "13", "fixed hotfix", "--date", target)
+        cli("done", "13")
+        cli("add", "Unplanned review", "-p", "B", "-t", "personal")   # #14
+        cli("log", "14", "started review", "--date", target)
+        cli("add", "Unplanned followup", "-p", "C", "-t", "personal") # #15
+        cli("log", "15", "noted followup", "--date", target)
+        # 2 recurring habits scheduled daily: 1 checked in on target, 1 not
+        cli("add", "Morning walk", "--prop", "type.habit=true")   # #16
+        cli("sched", "16", "--recur", "daily")
+        cli("add", "Evening reading", "--prop", "type.habit=true")  # #17
+        cli("sched", "17", "--recur", "daily")
+        cli("log", "16", "walked 30m", "--date", target, "--metric", "checkin", "--keep-status")
+        # day node via recap + goal with targets (#1 DONE, #2 TODO, #16 checked-in habit)
+        long_recap = "Shipped planned items and handled hotfix. " + ("Detailed reflection sentence. " * 12)
+        cli("recap", "--date", target, long_recap)
+        return target, long_recap
+
+    def test_overview_json_full_counts_and_bounded_open_tasks(self, cli, tmp_db):
+        """Counts reflect the full matched set even when --limit truncates open_tasks."""
+        import json
+        target, long_recap = self._seed_day(cli)
+        # attach goal + targets on the day node
+        con = tmp_db.db_connect()
+        day_id = con.execute(
+            "SELECT n.id FROM node n JOIN prop p ON p.node_id = n.id "
+            "WHERE p.key = 'type.date' AND p.value = 'day' AND n.title LIKE ? AND n.deleted_at IS NULL",
+            (target + "%",),
+        ).fetchone()["id"]
+        cli("goal", "set", str(day_id), "Finish core work", "1", "2", "16")
+
+        code, out, _ = cli("-o", "json", "day", target, "--overview", "--limit", "5")
+        assert code == 0
+        data = json.loads(out)
+        assert data["date"] == target
+        assert data["node_id"] == day_id
+        # Full-set counts: 12 planned + 2 recurring habits (planned via daily) = 14 planned; 3 unplanned
+        counts = data["counts"]
+        assert counts["planned"]["total"] == 14
+        assert counts["planned"]["done"] == 3
+        assert counts["planned"]["open"] == 11
+        assert counts["unplanned"]["total"] == 3
+        assert counts["unplanned"]["done"] == 1
+        assert counts["unplanned"]["open"] == 2
+        assert counts["total"] == 17
+        # Recurring check-in semantics separated from one-off status=DONE
+        assert counts["checkins"] == {"done": 1, "total": 2}
+        # Goal & targets
+        assert data["goal"] == "Finish core work"
+        assert data["goal_progress"] == {"done": 2, "total": 3}
+        assert [t["id"] for t in data["goal_targets"]] == [1, 2, 16]
+        # Bounded open tasks (excluding already-checked-in recurring #16 -> 12 open actionable)
+        open_tasks = data["open_tasks"]
+        assert open_tasks["shown"] == 5
+        assert open_tasks["omitted"] == open_tasks["total"] - 5
+        assert open_tasks["omitted"] > 0
+        assert len(open_tasks["items"]) == 5
+        # Highest priority (A) tasks come first with real IDs
+        assert all(item["priority"] == "A" for item in open_tasks["items"])
+        assert all(isinstance(item["id"], int) for item in open_tasks["items"])
+        assert open_tasks["full_cmd"] == f"wl day {target} --overview --limit 0"
+        # Recap preview + exact read-only expansion
+        recap = data["recap"]
+        assert recap["present"] is True
+        assert recap["written_at"] is not None
+        assert recap["written_at_local"] is not None
+        assert recap["omitted_chars"] > 0
+        assert recap["full_cmd"] == f"wl recap --date {target}"
+        # Expand recap read-only and verify full text matches
+        code_r, out_r, _ = cli("-o", "json", "recap", "--date", target)
+        assert code_r == 0
+        assert json.loads(out_r)["body"] == long_recap
+
+    def test_overview_text_jsonl_toon_and_limit_zero(self, cli):
+        """Text, JSONL, and TOON formats all work, and --limit 0 shows all open tasks."""
+        import json
+        target, _ = self._seed_day(cli)
+        # text
+        code, text_out, _ = cli("--color", "never", "day", target, "--overview", "--limit", "5")
+        assert code == 0
+        assert target in text_out
+        assert "planned" in text_out and "unplanned" in text_out
+        assert "check-ins" in text_out
+        assert "omitted" in text_out
+        assert f"wl recap --date {target}" in text_out
+        assert f"wl day {target} --overview --limit 0" in text_out
+        # --limit 0 shows all open tasks with omitted == 0
+        code0, out0, _ = cli("-o", "json", "day", target, "--overview", "--limit", "0")
+        assert code0 == 0
+        d0 = json.loads(out0)
+        assert d0["open_tasks"]["omitted"] == 0
+        assert d0["open_tasks"]["shown"] == d0["open_tasks"]["total"]
+        # jsonl
+        code_jl, out_jl, _ = cli("-o", "jsonl", "day", target, "--overview", "--limit", "5")
+        assert code_jl == 0
+        lines = [ln for ln in out_jl.splitlines() if ln.strip()]
+        assert len(lines) == 1
+        assert json.loads(lines[0])["date"] == target
+        # toon
+        code_t, out_t, _ = cli("-o", "toon", "day", target, "--overview", "--limit", "5")
+        assert code_t == 0 and target in out_t
+
+    def test_overview_empty_no_day_node_and_old_day_unchanged(self, cli):
+        """Empty day without a day node reports (no day node) and creates nothing; old day stays intact."""
+        import json
+        code, out, _ = cli("--color", "never", "day", "2026-01-05", "--overview")
+        assert code == 0 and "(no day node)" in out
+        code_j, out_j, _ = cli("-o", "json", "day", "2026-01-05", "--overview")
+        assert code_j == 0
+        data = json.loads(out_j)
+        assert data["node_id"] is None
+        assert data["counts"]["total"] == 0
+        assert data["recap"]["present"] is False
+        # Old day JSON without --overview still has the original top-level keys (`tasks`, no `counts`)
+        code_old, out_old, _ = cli("-o", "json", "day", "2026-01-05")
+        assert code_old == 0
+        old_data = json.loads(out_old)
+        assert "tasks" in old_data and "counts" not in old_data
+
+    def test_overview_reduces_query_reads_and_bytes(self, cli, tmp_db):
+        """Overview executes fewer SQL queries and produces fewer UTF-8 bytes than full wl day."""
+        target, _ = self._seed_day(cli)
+        con = tmp_db.db_connect()
+
+        def _measure(argv):
+            queries = []
+            con.set_trace_callback(queries.append)
+            try:
+                from worklog import cli as wl_cli
+                import io, contextlib
+                buf = io.StringIO()
+                p = wl_cli.build_parser()
+                ns = p.parse_args(argv)
+                with contextlib.redirect_stdout(buf):
+                    wl_cli.HANDLERS[ns.cmd](ns, con)
+                return len(queries), len(buf.getvalue().encode("utf-8"))
+            finally:
+                con.set_trace_callback(None)
+
+        full_q, full_b = _measure(["day", target])
+        ov_q, ov_b = _measure(["day", target, "--overview", "--limit", "5"])
+        assert ov_q < full_q, f"expected fewer SQL queries: overview={ov_q} vs full={full_q}"
+        assert ov_b < full_b, f"expected fewer UTF-8 bytes: overview={ov_b} vs full={full_b}"
+

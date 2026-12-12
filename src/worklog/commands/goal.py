@@ -18,6 +18,7 @@ from ..queries import (
     _latest_typed_log,
     _set_typed_log,
     _RESERVED_LOG_TAGS,
+    time_node_by_period,
 )
 from ..helpers import _resolve_concrete_date, _truncate_log_body
 from ..render import _c, die, dispatch_group, out
@@ -157,22 +158,31 @@ def cmd_summary_prop(args, con):
     else:
         d = _tu.today_date()
         label = "today"
-    nid = _ensure_day(con, d)
     if getattr(args, "diff", False):
-        return _recap_diff(con, nid, d.isoformat(), label)
+        day = time_node_by_period(con, "day", d.isoformat())
+        if not day:
+            return TextRenderable(RecapDiffResult(recap_at=None, changes=[]),
+                                  lambda: out(_c(f"(no recap for {label} — nothing to diff)", "meta")))
+        return _recap_diff(con, day["id"], d.isoformat(), label)
     if not args.text:
-        row = _latest_typed_log(con, nid, "summary")
+        day = time_node_by_period(con, "day", d.isoformat())
+        if not day:
+            return TextRenderable(None, lambda: out(_c(f"(no summary set for {label})", "meta")))
+        row = _latest_typed_log(con, day["id"], "summary")
         if not row or not row.body:
             return TextRenderable(None, lambda: out(_c(f"(no summary set for {label})", "meta")))
         at = row.logged_at
         result = {"body": row.body, "logged_at": at}
         _body = row.body
-        _suffix = _c(f"  (written at {at})", "meta") if at else ""
+        _when = _tu.utc_to_local(at)[:16] + " local" if at else ""
+        _suffix = _c(f"  (written at {_when})", "meta") if _when else ""
         return TextRenderable(result, lambda: out(_body + _suffix))
+    nid = _ensure_day(con, d)
     log_id = _set_typed_log(con, nid, "summary", args.text)
     con.commit()
     at = Log.get(con, log_id).logged_at
-    _msg = _c(f"✓ {label}'s summary (written at {at}): {args.text}", "meta")
+    _when = _tu.utc_to_local(at)[:16] + " local" if at else ""
+    _msg = _c(f"✓ {label}'s summary (written at {_when}): {args.text}", "meta")
     result = {"node_id": nid, "body": args.text, "logged_at": at}
     return TextRenderable(result, lambda: out(_msg))
 

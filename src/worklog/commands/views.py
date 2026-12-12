@@ -533,6 +533,285 @@ def _collect_day_items(con, target, inc_cancel):
     return items, sched_ids
 
 
+def _collect_day_overview_items(con, target, inc_cancel):
+    """Lightweight day item collector for `wl day --overview`: skips log bodies completely,
+    using a single DISTINCT node query + batched workitem/recurring/checkin checks."""
+    cfrag, cparams = _status_filter_sql(include_canceled=inc_cancel, col="node.status")
+    cancel_sql = (" AND " + cfrag) if cfrag else ""
+    rows = con.execute(
+        rf"""SELECT DISTINCT node.id AS node_id, node.title, node.status, node.priority
+            FROM log JOIN node ON log.node_id = node.id
+            WHERE {_tu.local_day_sql('log.logged_at')} = ?
+              AND log.{_db.ALIVE} AND node.{_db.ALIVE}
+              {cancel_sql}
+            ORDER BY node.id""",
+        [target] + cparams,
+    ).fetchall()
+    logged_wi = workitem_ids(con, {r["node_id"] for r in rows})
+    items = {r["node_id"]: r for r in rows if r["node_id"] in logged_wi}
+    sched_ids = _scheduled_node_ids(con, target)
+    missing_sched = [nid for nid in sched_ids if nid not in items]
+    if missing_sched:
+        sched_wi = workitem_ids(con, set(missing_sched))
+        fetch_ids = sorted(nid for nid in missing_sched if nid in sched_wi)
+        if fetch_ids:
+            placeholders = ",".join("?" * len(fetch_ids))
+            srows = con.execute(
+                f"SELECT id AS node_id, title, status, priority FROM node "
+                f"WHERE id IN ({placeholders}) AND {_db.ALIVE}{cancel_sql}",
+                fetch_ids + cparams,
+            ).fetchall()
+            for r in srows:
+                items[r["node_id"]] = r
+    return items, sched_ids
+
+
+def _day_overview_checkins(con, target, nids):
+    """Batched recurring + checkin classification for `nids` on `target` (2 SQL queries total)."""
+    if not nids:
+        return set(), set()
+    nid_list = sorted(nids)
+    placeholders = ",".join("?" * len(nid_list))
+    recurring_ids = set()
+    for r in con.execute(
+        f"SELECT node_id, recurrence FROM sched WHERE node_id IN ({placeholders}) "
+        f"AND recurrence IS NOT NULL AND {_db.ALIVE}",
+        nid_list,
+    ):
+        if _recurrence_is_active(r["recurrence"], target):
+            recurring_ids.add(r["node_id"])
+    # habits are also recurring items even if scheduled with a one-off date
+    for r in con.execute(
+        f"SELECT node_id FROM prop WHERE node_id IN ({placeholders}) "
+        f"AND key = 'type.habit' AND value = 'true' AND {_db.ALIVE}",
+        nid_list,
+    ):
+        recurring_ids.add(r["node_id"])
+    if not recurring_ids:
+        return set(), set()
+    rec_list = sorted(recurring_ids)
+    rec_ph = ",".join("?" * len(rec_list))
+    checkin_ids = {
+        r["node_id"]
+        for r in con.execute(
+            f"SELECT DISTINCT node_id FROM metric WHERE node_id IN ({rec_ph}) "
+            f"AND tag = 'checkin' AND {_tu.local_day_sql('at')} = ? AND {_db.ALIVE}",
+            rec_list + [target],
+        )
+    }
+    return recurring_ids, checkin_ids
+
+
+def _day_overview_data(con, target, day, items, sched_ids, limit, nf):
+    """Build the bounded `wl day --overview` payload over the full matched item set."""
+    recurring_ids, checkin_ids = _day_overview_checkins(con, target, items.keys())
+    planned_total = planned_done = planned_open = 0
+    unplanned_total = unplanned_done = unplanned_open = 0
+    by_status = {}
+    open_by_priority = {"A": 0, "B": 0, "C": 0, "none": 0}
+    open_candidates = []
+    pri_rank = {"A": 0, "B": 1, "C": 2}
+
+    for nid, row in items.items():
+        status = row["status"] or "TODO"
+        priority = row["priority"]
+        is_planned = nid in sched_ids
+        is_done = status == "DONE"
+        is_open = status not in TERMINAL_STATUSES
+        is_recurring = nid in recurring_ids
+        is_checked_in = nid in checkin_ids
+
+        by_status[status] = by_status.get(status, 0) + 1
+        if is_planned:
+            planned_total += 1
+            if is_done:
+                planned_done += 1
+            elif is_open:
+                planned_open += 1
+        else:
+            unplanned_total += 1
+            if is_done:
+                unplanned_done += 1
+            elif is_open:
+                unplanned_open += 1
+
+        if is_open and not is_checked_in:
+            pkey = priority if priority in ("A", "B", "C") else "none"
+            open_by_priority[pkey] += 1
+            open_candidates.append({
+                "id": nid,
+                "title": row["title"],
+                "status": status,
+                "priority": priority,
+                "planned": is_planned,
+                "recurring": is_recurring,
+                "checked_in": is_checked_in,
+            })
+
+    open_candidates.sort(key=lambda item: (
+        pri_rank.get(item["priority"], 3),
+        0 if item["planned"] else 1,
+        item["id"],
+    ))
+    shown = open_candidates if limit == 0 else open_candidates[:limit]
+    omitted = len(open_candidates) - len(shown)
+
+    # clock total: single aggregate query
+    if nf and items:
+        ids = sorted(items)
+        qm = ",".join("?" * len(ids))
+        clock_sec = con.execute(
+            f"SELECT COALESCE(SUM(elapsed_sec), 0) AS s FROM clock "
+            f"WHERE {_tu.local_day_sql('end_at')} = ? AND node_id IN ({qm}) AND {_db.ALIVE}",
+            [target] + ids,
+        ).fetchone()["s"]
+    elif nf:
+        clock_sec = 0
+    else:
+        clock_sec = con.execute(
+            f"SELECT COALESCE(SUM(elapsed_sec), 0) AS s FROM clock "
+            f"WHERE {_tu.local_day_sql('end_at')} = ? AND {_db.ALIVE}",
+            (target,),
+        ).fetchone()["s"]
+
+    # goals + recap (read-only)
+    goals_meta = _day_goals_dict(con, target, day)
+    summary_body = goals_meta.pop("summary", None)
+    summary_at = goals_meta.pop("summary_at", None)
+    summary_at_local = _tu.utc_to_local(summary_at)[:16] if summary_at else None
+    stale_changes = 0
+    if summary_body and summary_at:
+        stale_changes = con.execute(
+            f"SELECT COUNT(*) FROM log WHERE logged_at > ? "
+            f"AND {_tu.local_day_sql('logged_at')} = ? AND tag IS NULL AND {_db.ALIVE}",
+            (summary_at, target),
+        ).fetchone()[0]
+    recap_preview = None
+    recap_omitted_chars = 0
+    if summary_body:
+        flat = " ".join(summary_body.split())
+        preview_limit = 160
+        if len(flat) > preview_limit:
+            recap_preview = flat[:preview_limit] + "…"
+            recap_omitted_chars = len(flat) - preview_limit
+        else:
+            recap_preview = flat
+
+    return {
+        "date": target,
+        "weekday": _cn_weekday(target),
+        "nature": _day_nature(con, target),
+        "node_id": day["id"] if day else None,
+        "title": day["title"] if day else None,
+        "parent_id": day["parent_id"] if day else None,
+        **goals_meta,
+        "counts": {
+            "total": len(items),
+            "planned": {"total": planned_total, "done": planned_done, "open": planned_open},
+            "unplanned": {"total": unplanned_total, "done": unplanned_done, "open": unplanned_open},
+            "checkins": {"done": len(checkin_ids), "total": len(recurring_ids)},
+            "by_status": by_status,
+            "open_by_priority": open_by_priority,
+        },
+        "open_tasks": {
+            "total": len(open_candidates),
+            "shown": len(shown),
+            "omitted": omitted,
+            "items": shown,
+            "full_cmd": f"wl day {target} --overview --limit 0",
+        },
+        "recap": {
+            "present": bool(summary_body),
+            "written_at": summary_at,
+            "written_at_local": summary_at_local,
+            "stale_changes": stale_changes,
+            "preview": recap_preview,
+            "omitted_chars": recap_omitted_chars,
+            "full_cmd": f"wl recap --date {target}",
+        },
+        "clock_min_total": int((clock_sec or 0) / 60),
+        "detail_cmd": f"wl day {target}",
+    }
+
+
+def _render_day_overview(data, capped=None):
+    """Render `wl day --overview` in bounded plain/rich text."""
+    if capped:
+        from .state import _capped_clock_warning
+        for nid in capped:
+            out(_c(_capped_clock_warning(nid), "later"))
+    target = data["date"]
+    wd = data["weekday"]
+    nature = data["nature"]
+    head = target + (f" {wd}" if wd else "") + (f" · {nature}" if nature else "")
+    if data["node_id"] is not None:
+        parent = data["parent_id"] if data["parent_id"] is not None else "-"
+        out(_c(f"#{data['node_id']}", "id") + " " + _c(data["title"]) + " " + _c(f"parent={parent}", "meta"))
+        out(_c(head, "header"))
+    else:
+        out(_c(head, "header"))
+        out(_c("(no day node)", "meta"))
+
+    # goal + targets
+    if data.get("goal"):
+        prog = data.get("goal_progress")
+        prog_str = f" [{prog['done']}/{prog['total']}]" if prog else ""
+        out(_c("🎯 " + data["goal"] + prog_str, "meta"))
+        for gt in data.get("goal_targets", []):
+            out("  " + _status_marker(gt["status"]) + " " + _c(f"#{gt['id']}", "id") + " " + _c(gt["title"]))
+
+    # counts
+    c = data["counts"]
+    p, u, ck = c["planned"], c["unplanned"], c["checkins"]
+    summary_line = (
+        f"counts: total {c['total']} · "
+        f"planned {p['total']} (done {p['done']}, open {p['open']}) · "
+        f"unplanned {u['total']} (done {u['done']}, open {u['open']})"
+    )
+    if ck["total"]:
+        summary_line += f" · check-ins {ck['done']}/{ck['total']}"
+    if data["clock_min_total"]:
+        cm = data["clock_min_total"]
+        summary_line += f" · CLOCK {cm}min ({cm // 60}h{cm % 60}m)"
+    out(_c(summary_line, "meta"))
+
+    # open tasks
+    ot = data["open_tasks"]
+    if ot["total"]:
+        obp = c["open_by_priority"]
+        pri_bits = [f"{k}:{obp[k]}" for k in ("A", "B", "C", "none") if obp[k]]
+        out(_c(f"open tasks ({ot['shown']}/{ot['total']} shown; " + ", ".join(pri_bits) + "):", "header"))
+        for item in ot["items"]:
+            pri_tag = f" [#{item['priority']}]" if item["priority"] else ""
+            plan_tag = "" if item["planned"] else " (unplanned)"
+            out(
+                "  " + _status_marker(item["status"])
+                + _c(pri_tag, "pri_" + item["priority"].lower() if item["priority"] else "meta")
+                + " " + _c(f"#{item['id']}", "id")
+                + " " + _c(item["title"])
+                + _c(plan_tag, "meta")
+            )
+        if ot["omitted"]:
+            out(_c(f"  … {ot['omitted']} open task(s) omitted; all: {ot['full_cmd']}", "meta"))
+    else:
+        out(_c("open tasks: 0", "meta"))
+
+    # recap
+    rec = data["recap"]
+    if rec["present"]:
+        when = f" (written at {rec['written_at_local']} local)" if rec["written_at_local"] else ""
+        out(_c("📝 " + rec["preview"], "meta") + _c(when, "meta"))
+        if rec["omitted_chars"]:
+            out(_c(f"  … {rec['omitted_chars']} char(s) omitted; full recap: {rec['full_cmd']}", "meta"))
+        else:
+            out(_c(f"  full recap: {rec['full_cmd']}", "meta"))
+        if rec["stale_changes"]:
+            out(_c(f"  ⚠ {rec['stale_changes']} change(s) after recap; check via wl recap --date {target} --diff", "doing"))
+    else:
+        out(_c("📝 (no recap)", "meta"))
+    out(_c(f"full day: {data['detail_cmd']}", "meta"))
+
+
 @output_format
 def cmd_day(args, con):
     """Reproduce a single day's progress (default today): bucket by work/personal -> project -> task -> that day's logs.
@@ -559,10 +838,23 @@ def cmd_day(args, con):
     # an explicit --status filter (applied below via make_node_filter) must override the
     # default CANCELED hide, else `day --status CANCELED` would drop its own matches.
     inc_cancel = getattr(args, "show_canceled", False) or bool(getattr(args, "status", None))
+    nf = make_node_filter(con, args)
+
+    if getattr(args, "overview", False):
+        limit = getattr(args, "limit", None)
+        if limit is None:
+            limit = 10
+        if limit < 0:
+            die("--limit must be >= 0")
+        ov_items, sched_ids = _collect_day_overview_items(con, target, inc_cancel)
+        if nf:
+            ov_items = {nid: row for nid, row in ov_items.items() if nf(nid)}
+        data = _day_overview_data(con, target, day, ov_items, sched_ids, limit, nf)
+        return TextRenderable(data, lambda: _render_day_overview(data, capped))
+
     items, sched_ids = _collect_day_items(con, target, inc_cancel)
 
     # shared --tag/--para/--status filter: keep only matching nodes.
-    nf = make_node_filter(con, args)
     if nf:
         items = {nid: it for nid, it in items.items() if nf(nid)}
         if not items:

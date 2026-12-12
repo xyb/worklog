@@ -245,3 +245,31 @@ class TestRecapDiff:
     def test_diff_no_recap(self, cli):
         code, out, _ = cli("recap", "--date", "2026-06-01", "--diff")
         assert code == 0 and ("no recap" in out.lower() or "nothing to diff" in out.lower())
+
+    def test_recap_read_missing_day_has_no_side_effect(self, cli, tmp_db):
+        """Reading recap (or recap --diff) for a date with no day node must not create nodes."""
+        cli("init")
+        con = tmp_db.db_connect()
+        before = con.execute("SELECT COUNT(*) FROM node WHERE deleted_at IS NULL").fetchone()[0]
+        code, out, _ = cli("recap", "--date", "2026-06-01")
+        assert code == 0 and "no summary set for 2026-06-01" in out
+        code2, out2, _ = cli("recap", "--date", "2026-06-01", "--diff")
+        assert code2 == 0 and "no recap" in out2.lower()
+        after = con.execute("SELECT COUNT(*) FROM node WHERE deleted_at IS NULL").fetchone()[0]
+        assert after == before, "read-only recap must not create day or ancestor time nodes"
+
+    def test_recap_displays_local_time_consistent_with_day(self, cli):
+        """wl recap text output displays local time (labelled) while JSON keeps UTC logged_at."""
+        import json
+        from worklog import timeutil as _tu
+        cli("recap", "--date", "2026-06-02", "recap body text")
+        code, text_out, _ = cli("recap", "--date", "2026-06-02")
+        assert code == 0
+        code_j, json_out, _ = cli("-o", "json", "recap", "--date", "2026-06-02")
+        assert code_j == 0
+        payload = json.loads(json_out)
+        utc_stamp = payload["logged_at"]
+        local_stamp = _tu.utc_to_local(utc_stamp)[:16]
+        assert local_stamp in text_out
+        assert "local" in text_out
+
