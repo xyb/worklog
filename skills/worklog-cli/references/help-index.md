@@ -6,13 +6,14 @@ The commands called most often. Run the example. Open the topic when the flags a
 
 | Run | | Topic |
 |---|---|---|
-| `wl -q show 42` | one node | `wl help show` |
-| `wl -q logs --id 42 --tail 5 --no-body` | last 5 logs, titles only | `wl help logs` |
-| `wl -q logs --id 42 --tail 5 --log-format full` | same, full text, newlines kept | `wl help logs` |
+| `wl -q ls --ids 42` | node identity and state | `wl help ls` |
+| `wl -q show 42` | node description and associations | `wl help show` |
+| `wl logs --id 42 --tail 5 --no-body` | last 5 log IDs and titles | `wl help logs` |
+| `wl logs --id 42 --tail 1 --log-format full --no-brief` | latest full log, newlines kept | `wl help logs` |
 | `wl log show L100` | one log | `wl help log` |
 | `wl log 42 "drafted the intro" --keep-status` | write a log; leave status | `wl help log` |
-| `wl query "release notes"` | search first | `wl help query` |
-| `wl find "release notes"` | only when `query` cannot run | `wl help find` |
+| `wl query "release notes" --limit 5` | discover ranked candidates | `wl help query` |
+| `wl find "release notes" --in title --all` | check all title matches for the term | `wl help find` |
 | `wl agent 42` | bind this session | `wl help agent` |
 | `wl day` | today; `-q` is already on | `wl help day` |
 | `wl add "ship the report" -p A -t work --parent 7` | new task; priority A; tag work; parent 7 | `wl help add` |

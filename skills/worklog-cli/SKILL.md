@@ -9,30 +9,32 @@ description: Use wl to read and write tasks, logs, a day, schedules, and metrics
 
 This skill says which command to run, and the rules that stop a wrong write. It does not copy the manual. The map of what to read is `references/help-index.md`: topic name, then `wl help <topic>`. `wl <cmd> -h` is that command's flags. `wl help --all` is the same topic list on the installed command. Changing `wl` itself: read repo `DESIGN.md`.
 
-## Often used
+## Read by intent
 
-| Run | |
+Start with the smallest query that answers the question. Keep IDs and any elision notice. Read full detail when the answer depends on it.
+
+| Need | Run |
 |---|---|
-| `wl -q show 42` | one node |
-| `wl -q logs --id 42 --tail 5 --no-body` | last 5 logs, titles only |
-| `wl -q logs --id 42 --tail 5 --log-format full` | same, full text, newlines kept |
-| `wl log show L100` | one log |
-| `wl log 42 "drafted the intro" --keep-status` | write a log; leave status |
-| `wl query "release notes"` | search first |
-| `wl find "release notes"` | only when `query` cannot run |
-| `wl agent 42` | bind this session |
-| `wl day` | today; `-q` is already on |
-| `wl add "ship the report" -p A -t work --parent 7` | new task; priority A; tag work; parent 7 |
-| `wl link 42 "release notes"` | attach a vault doc, no `.md` |
+| Confirm node identity, state, parent and rough date (`scheduled_date`) | `wl -q ls --ids 42` |
+| Read a node description or inspect its associations | `wl -q show 42`. This still includes the description, properties and children and can be large. |
+| Discover candidates by intent | `wl -q query "release notes" --limit 5`. Use `find` for keyword matching or if semantic search is unavailable. |
+| Find duplicate-title candidates | `wl -q find "release notes" --in title --all`. Check keyword variants and the project or schedule scope as needed. |
+| See projects and a few open tasks | `wl -q projects --limit 10`; `wl -q ls --root 42 --status TODO,DOING,WAIT --sort pri --limit 10`. Use `--parent 42` for direct children only. |
+| See recent activity in a project subtree | `wl -q ls --root 42 --all --sort updated --limit 5`. Order is by last log time, falling back to creation time. `--all` includes completed tasks. |
+| See a day's plan or read its recap | `wl -q day yesterday` for the plan. For a day that already has a node, `wl recap --date yesterday` reads its full recap. See `references/features.md` for counts and read-only use. |
+| Locate recent logs without their bodies | `wl logs --id 42 --tail 5 --no-body` |
+| Read the most recent log in full | `wl logs --id 42 --tail 1 --log-format full --no-brief` |
+| Read one known log, including newlines | `wl log show L100` |
+| Verify a write | Use the receipt's node or log ID. Check state with `wl -q ls --ids 42` and stored text with `wl log show L100` when needed. If no log ID was returned, check the node's newest log against the text you wrote. |
 
 ## Rules
 
-- **Dedup before `wl add`.** `wl query "<text>"` first. If that command cannot run (a missing library), `wl find <keyword>`. An empty result is not that case. Then `wl agenda <start> <end>` and `wl ls --root <project> --all`. Reuse a hit with `wl sched`.
-- **Confirm the id is a wl node** before a write. A bare `#NNN` may be a TaskList, session, Linear, or PR id. `wl show <id>` first.
+- **Dedup before `wl add`.** Use `query` to discover candidates and `find --in title --all` for all title matches for the chosen term. Check relevant variants and the complete candidate set within the intended project (`ls --root … --all --limit 0`, filter locally) or schedule window. `agenda` is useful for explicit dates. Check `day` or the node's schedules for recurrences. Search limits and canceled-task filters matter. Zero hits or a top-N result cannot establish that an equivalent task is absent. Compare scope before reusing a task. Check existing dates before rescheduling, since `wl sched <id> <date>` adds a date.
+- **Confirm the node before a write.** `wl -q ls --ids <id>` verifies identity. A bare `#NNN` might refer to an external task or PR. Use `wl log show L…` for one log and `wl logs --id <node>` to list. `wl log <node> ls` writes the text `ls`.
 - **Dates near now come from wl.** Bare `wl day` is today. Use `today` / `yesterday` / `tomorrow` / `+N` / `-N`. Type `YYYY-MM-DD` only for a fixed date. Text shown to a person still uses `YYYY-MM-DD`.
 - **Read and write only through wl.** No `sqlite3` on the DB. A missing query means a new wl command. Oneline output clips body text. Full text: `wl log show L…`, or `wl logs --id … --match … --log-format full`. Node id, title, status, parent, and full `scheduled_date` stay on `wl show` and `wl ls --ids`, including under `-q`. `wl day <date>` says `(no day node)` when there is none. Soft-deleted schedule rows: `wl sched <id> --deleted`. Several nodes and a key prefix: `wl prop ls <id>… --prefix …`.
-- **Default `-q` when reading into context.** In an agent session, `day` / `ls` / `projects` / `active` / `summary` already do this (`--no-brief` undoes it). Other commands need an explicit `-q`.
-- **`-o json`, `-o jsonl`, and `-o toon` are global.** Same payload. `toon` is the smaller form for a prompt.
+- **Use brief for scanning.** Agent sessions already use brief for `day`, `ls`, `projects`, `active` and `summary`. `-q` can still produce large output. For log bodies use `--no-brief` and omit `-q` and `--no-body`, even with `--log-format full`.
+- **Limit results before formatting.** JSON, JSONL and TOON encode the same fields. Use an explicit `--limit` for a short machine `ls` or `find` list. `logs --tail` limits text display only. For exact totals or fields, process `wl -o json` locally and send only the needed counts or fields into context.
 - **Several nodes go through `wl apply` or `wl import`.** `--dry-run` first. Do not loop `wl add`. Field list: `references/bulk.md`. A clock that is still running is the exception: `wl start` / `wl stop`.
 - **Do not `wl reset`** unless asked. Confirm before a delete.
 
@@ -51,17 +53,18 @@ This skill says which command to run, and the rules that stop a wrong write. It 
 | Clock | `wl start` / `wl stop` / `wl spent <id> 90m` |
 | Goal / recap | Today: `wl goal "…" [ids]` and `wl recap "…"`. Another node: `wl goal set <node> "…" [ids]`. A past day: `wl recap --date <day>` (no text reads it). `wl goal` has no `--date`. Read with `wl goal` or `wl goal ls <node>`. `wl log` does not change a goal. `wl goal 408` writes the text `408` |
 | Logs | `wl logs` is the last 7 local days. `--match` with no window searches all history. Full body: `--log-format full` or `wl log show L…`. Edit: `wl relog` / `wl retag` / `wl unlog` |
-| Search | `wl query "<text>"`. If that command cannot run (a missing library), `wl find <kw>`. An empty result is not that case. Both hide CANCELED unless `--show-canceled` |
+| Search | `wl query "<text>"` ranks candidates. `wl find <kw>` matches literal text. Both hide CANCELED unless `--show-canceled` |
 | Range | `wl ls` / `wl tree` / `wl projects` / `wl summary --week` / `wl changes --week` / `wl hours` |
 | Link / tag / prop | `wl link <id> "doc"` (no `.md`). Remove one with `wl unlink <id> "doc"`. `wl tag <id> +work` — not `wl set <id> tags`. Before a new prop key or metric tag: `wl props` / `wl metrics`, then `references/props.md` |
 | Relation | `wl relation <id> related\|block\|split <other>`. `wl relation ready <id>`. `wl relation claim <id>` (a claim older than 24h is free) |
 | This session | `wl agent <id>` binds it. `wl agent gaps` lists important work with no session. `wl help agent` |
 
-## Where a fact goes
+## Write for later retrieval
 
-- **prop** — one value to filter across nodes. Prefer `family.key`. Never name a flat key `type` or `relation`.
-- **log** — what happened.
-- **metric** — many values on one node. Not a cross-node filter.
+- **Title** — one short line. Put the object and action first. Add the project, component or scope if it distinguishes the task. Example: `Reduce worklog output for daily reviews`.
+- **Description** (`--body`) — stable background, scope and what counts as done. Put the essentials in the first paragraph.
+- **Log** — one event or decision. On the first nonempty line, name the action and result. Add the actual blocker or next step if known. Keep details and evidence references below. Example: `Verified daily task counts against the full result. Waiting for review.`
+- **Structured fields** — record state, priority, dates and relations through their commands or flags. Use `sched` for a plan and a log for what happened. Use a `family.key` property for a single filterable value and a metric for measurements over time. Avoid flat `type` or `relation` keys.
 
 A vault doc is the archive. The DB is the execution record. `wl link` stores the doc name.
 

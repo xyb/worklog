@@ -148,7 +148,7 @@ running clock, so a closed task never keeps timing.
 
 ### `wl ls` multi-dimensional query (inspired by shell `ls -t/-S/-r`)
 
-Default limit 20 + truncation hint; `wl ls --help` includes 10 examples:
+Text defaults to 20 rows with an elision notice. Use an explicit `--limit` in machine output. `wl ls --help` has more examples:
 
 ```fish
 wl ls --para project                  # projects only
@@ -167,10 +167,7 @@ wl ls --all                           # remove limit + include DONE/CANCELED
 
 ### `-o json` — machine-readable output (show / ls / logs / projects / day / tree / summary)
 
-`-o json` emits structured JSON instead of the text view, on `wl show` / `wl ls` / `wl logs` /
-`wl projects` / `wl day` / `wl tree` / `wl summary` (other commands reject `-o`). Field names =
-DB columns (stable); `*_at` UTC, `*_date` local; empty → `[]`. Pull an exact field instead of
-parsing text:
+`-o json` emits structured JSON. Shape and timestamp conventions vary by command. For example, `show` uses UTC instants, while `logs` returns local `logged_at` values. See `wl help output` and the command's topic. Project fields locally when only a few are needed:
 
 ```fish
 wl show 42 -o json | jq .status       # full node + relations (one object; array for several ids)
@@ -194,10 +191,12 @@ wl summary --week 2026-W22 -o json | jq .totals   # window totals + done/pending
 
 ### Query-precision design principle
 
-**The command should make "goal → command → output" precise at all three layers** — don't rely on
-`ls --all` and eyeball-search. Anti-patterns: AI uses `wl ls` to list 100 entries to find 1 / `wl
-logs --id N` lists 17 to find latest. Correct: use specialty entry points (`wl query`, `wl find` only if query cannot run, `wl active`
-/ `wl day` / `wl ls --recent/--ids/--sort` / each subcommand's `--help` for examples) or add one.
+Use the view that matches the question. Fetch the chosen ID or log in full only when its details matter.
+
+- **Exact project counts:** `wl ls --root 42 --all --limit 0 -o json | jq -c 'group_by(.status) | map({status: .[0].status, count: length})'`. This counts the structural descendants by current status, including DONE and CANCELED. Use `--parent 42` for direct children. `projects` also counts tag-associated work. A weekly summary measures activity within its window.
+- **Exact day counts:** `wl day yesterday -o json | jq -c '.tasks | group_by(.planned) | map({planned: .[0].planned, total: length, done: (map(select(.status == "DONE")) | length)})'`. These counts use current node status. A habit can be checked in for that date while its status is still TODO. Use `.goal_progress` for goal completion. If asked for every open A task, retain every matching ID and title. For strict read-only recap checks, extract `.summary` and `.summary_at` from a past day’s JSON. `recap --date` can create a missing day node. Today’s `day` view can close stale clocks. `summary_at` is UTC and the text day view displays local time.
+- **Latest log body:** `wl logs --id 42 --tail 1 --log-format full --no-brief` keeps newlines in text. `-q` or `--no-body` suppresses the body. Current `logs -o json` keeps the full matching stream and bodies despite `--tail`, `-q` or `--no-body`. Use ISO dates for explicit `logs --since` bounds or a window preset such as `wl logs yesterday`. For one known log use `wl log show L100`.
+- **Bounded search:** `query --limit N` ranks candidates. `find --in title --all` lists all title matches within the command's visibility filters. Use `--show-canceled` if canceled tasks matter. `%` and `_` can act as wildcards. Check variants and scope before deciding whether to add a task.
 
 ### Input validation
 
