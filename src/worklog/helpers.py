@@ -305,6 +305,33 @@ def _wrap_display(text, width):
     # strip trailing spaces left on each line by the space-token handling
     return [ln.rstrip() if ln.strip() else ln for ln in lines] or [""]
 
+def _validate_title(title):
+    """Shared title validation for single-write, edit, and bulk import/apply:
+    must be a non-empty single-line string (no embedded CR/LF)."""
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("title cannot be empty")
+    cleaned = title.strip()
+    if "\n" in cleaned or "\r" in cleaned:
+        raise ValueError("title must be a single line (put extra detail in --body)")
+    return cleaned
+
+
+def _validate_log_body(entry):
+    """Shared plain-log body validation: non-empty unless the entry carries structured metrics
+    (metric-carrier logs intentionally allow an empty body)."""
+    if isinstance(entry, dict):
+        body = entry.get("body")
+        has_metrics = bool(entry.get("metrics"))
+        if has_metrics:
+            return "" if body is None else str(body)
+        if not isinstance(body, str) or not body.strip():
+            raise ValueError("log body cannot be empty")
+        return body
+    if not isinstance(entry, str) or not entry.strip():
+        raise ValueError("log body cannot be empty")
+    return entry
+
+
 def _truncate_log_body(body, indent_cols, full=False):
     """Truncate log body to one line (terminal width - indent - safety margin), append … at end. full=True keeps body untouched.
     indent_cols is the column width already occupied before body (indent + marker).

@@ -20,6 +20,8 @@ from ..helpers import (
     _is_brief,
     _log_full,
     _norm_sched,
+    _validate_title,
+    _validate_log_body,
     _parse_duration_mins,
     _resolve_at_ts,
     _resolve_log_at,
@@ -328,15 +330,20 @@ def cmd_apply(args, con):
 
 def _import_node(con, spec, parent_id, ref_map, dry, counters):
     """Recursively insert a node (with tags/props/links/logs/children). Returns new id (placeholder None in dry mode)."""
-    title = spec.get("title")
-    if not title:
-        raise ValueError(f"node missing title: {spec}")
+    try:
+        title = _validate_title(spec.get("title"))
+    except ValueError as e:
+        raise ValueError(f"node invalid title: {e} ({spec})")
     # classification comes from the real type.* props; default a work item (task / habit) to TODO,
     # derived from those props — a date/area/project/meetlog doesn't.
     status = spec.get("status")
+    if status is not None and status not in _STATUSES:
+        raise ValueError(f"node '{title}': invalid status '{status}'")
     if not status and node_type_from_props(spec.get("props") or {}) in ("task", "habit"):
         status = "TODO"
     sched = _norm_sched(spec.get("scheduled"))  # normalize + validate (raises in dry-run)
+    for entry in spec.get("logs", []):
+        _validate_log_body(entry)
     # parent: explicit parent_id > parent_ref (same batch) > recursively-passed parent_id
     pid = spec.get("parent", parent_id)
     if spec.get("parent_ref"):
@@ -397,9 +404,6 @@ def _import_update(con, spec, dry, counters):
             f"update #{nid}: '{'/'.join(sorted(bad))}' is not a field — use "
             f"\"add_tags\": [...] / \"remove_tags\": [...] to edit tags"
         )
-    if dry:
-        counters["update"] += 1
-        return
     if "parent" in spec and spec["parent"] is not None:
         if not _node_exists(con, spec["parent"]):
             raise ValueError(f"update #{nid}: parent #{spec['parent']} does not exist")
@@ -412,6 +416,21 @@ def _import_update(con, spec, dry, counters):
             raise ValueError(
                 f"update #{nid}: parent #{spec['parent']} is a descendant of #{nid} "
                 "— reparenting there would make a cycle")
+    if "title" in spec:
+        try:
+            spec = {**spec, "title": _validate_title(spec["title"])}
+        except ValueError as e:
+            raise ValueError(f"update #{nid}: {e}")
+    if "status" in spec and spec["status"] is not None and spec["status"] not in _STATUSES:
+        raise ValueError(f"update #{nid}: invalid status '{spec['status']}'")
+    for entry in spec.get("add_logs", []):
+        try:
+            _validate_log_body(entry)
+        except ValueError as e:
+            raise ValueError(f"update #{nid}: {e}")
+    if dry:
+        counters["update"] += 1
+        return
     changes = {col: spec[col] for col in
                ("status", "priority", "title", "scheduled_date", "deadline_date", "body") if col in spec}
     if "parent" in spec:  # move; spec key 'parent' maps to the parent_id column
@@ -622,6 +641,16 @@ def _validate_fieldop(con, lineno, action, field, value, errs):
         errs.append(f"line {lineno}: invalid priority '{value}' (A/B/C)")
     elif field == "title" and action == "clear":
         errs.append(f"line {lineno}: title cannot be cleared")
+    elif field == "title" and action == "set":
+        try:
+            _validate_title(value)
+        except ValueError as e:
+            errs.append(f"line {lineno}: {e}")
+    elif field == "log" and action == "add":
+        try:
+            _validate_log_body(value)
+        except ValueError as e:
+            errs.append(f"line {lineno}: {e}")
     elif field == "parent" and action == "set":
         if not value.isdigit() or not _node_exists(con, int(value)):
             errs.append(f"line {lineno}: parent #{value} does not exist")

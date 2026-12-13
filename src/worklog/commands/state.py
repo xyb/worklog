@@ -37,6 +37,8 @@ from ..helpers import (
     _status_marker,
     _term_width,
     _truncate_log_body,
+    _validate_title,
+    _validate_log_body,
     _display_width,
     _parse_duration_mins,
     _resolve_log_at,
@@ -232,9 +234,10 @@ def _add_log_and_metrics(con, node_id, args, at_ts):
 
 @output_format
 def cmd_add(args, con):
-    if not args.title or not args.title.strip():
-        die("title cannot be empty")
-    args.title = args.title.strip()
+    try:
+        args.title = _validate_title(args.title)
+    except ValueError as e:
+        die(str(e))
     # The node's classification is the type.* props written below. `para` is just a local token
     # for the duplicate-check + the echo line: --para names a PARA role; otherwise a bare add is a
     # loose `task` (any other classification comes via --prop and is derived afterwards from the
@@ -1712,9 +1715,10 @@ def cmd_node_edit(args, con):
     _require_node(con, nid)
     changes = {}
     if args.title is not None:
-        if not args.title.strip():
-            die("title cannot be empty")
-        changes["title"] = args.title.strip()
+        try:
+            changes["title"] = _validate_title(args.title)
+        except ValueError as e:
+            die(str(e))
     if args.priority is not None:
         changes["priority"] = args.priority
     if args.body is not None:

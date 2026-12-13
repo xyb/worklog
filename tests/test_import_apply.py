@@ -582,6 +582,7 @@ class TestApply:
         assert con.execute("SELECT 1 FROM link WHERE node_id=? AND vault_doc='some doc'", (nid,)).fetchone()
         assert con.execute("SELECT value FROM prop WHERE node_id=? AND key='owner'", (nid,)).fetchone()["value"] == "xyb"
 
+
     def test_apply_dry_run_no_write(self, cli, tmp_db):
         code, out, _ = self._apply(cli, "+ [ ] no-write\n", "--dry-run")
         assert "dry-run" in out
@@ -968,5 +969,53 @@ class TestParseWldEdges:
         cli("apply", str(p))
         _, show, _ = cli("show", "1")
         assert "inline-log" in show
+
+
+class TestWriteValidationParity:
+    """Single-write, edit, bulk import, and --dry-run share identical title/status/log
+    validation while preserving metric-carrier logs and existing historical titles."""
+
+    def test_single_write_and_edit_reject_multiline_title(self, cli):
+        code, _, err = cli("add", "line one\nline two")
+        assert code != 0 and "single line" in err
+        cli("add", "valid title")
+        code2, _, err2 = cli("node", "edit", "1", "--title", "a\nb")
+        assert code2 != 0 and "single line" in err2
+        # Editing another field on an existing node does not trigger title validation
+        code3, _, _ = cli("node", "edit", "1", "--priority", "A")
+        assert code3 == 0
+
+    def test_import_dry_run_and_apply_parity(self, cli, tmp_path):
+        import json
+        cli("add", "existing task")
+        # 1. Whitespace-only title in import add rejected in BOTH dry-run and real import
+        f_blank = tmp_path / "blank.json"
+        f_blank.write_text(json.dumps({"add": [{"title": "   "}]}), encoding="utf-8")
+        c_dry, _, e_dry = cli("import", str(f_blank), "--dry-run")
+        c_real, _, e_real = cli("import", str(f_blank))
+        assert c_dry != 0 and c_real != 0
+        assert "empty" in e_dry and "empty" in e_real
+
+        # 2. Invalid update (bad status) rejected in BOTH dry-run and real import
+        f_upd = tmp_path / "bad_upd.json"
+        f_upd.write_text(json.dumps({"update": [{"id": 1, "status": "BOGUS"}]}), encoding="utf-8")
+        u_dry, _, _ = cli("import", str(f_upd), "--dry-run")
+        u_real, _, _ = cli("import", str(f_upd))
+        assert u_dry != 0 and u_real != 0
+
+        # 3. Empty plain log rejected, but metric-carrier log with empty body is preserved
+        f_log_bad = tmp_path / "bad_log.json"
+        f_log_bad.write_text(json.dumps({"add": [{"title": "t", "logs": ["   "]}]}), encoding="utf-8")
+        lb_dry, _, _ = cli("import", str(f_log_bad), "--dry-run")
+        assert lb_dry != 0
+
+        f_metric = tmp_path / "metric_carrier.json"
+        f_metric.write_text(json.dumps({
+            "add": [{"title": "habit node", "logs": [{"body": "", "metrics": [{"tag": "checkin"}]}]}]
+        }), encoding="utf-8")
+        m_dry, _, _ = cli("import", str(f_metric), "--dry-run")
+        m_real, _, _ = cli("import", str(f_metric))
+        assert m_dry == 0 and m_real == 0
+
 
 
