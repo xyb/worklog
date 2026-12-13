@@ -70,6 +70,7 @@ from .query import (
     cmd_descendants,
     cmd_agenda,
     cmd_projects,
+    cmd_overview,
     cmd_types,
     cmd_tags,
     cmd_props,

@@ -19,7 +19,7 @@ Start with the smallest query that answers the question. Keep IDs and any elisio
 | Read a node description or inspect its associations | `wl -q show 42`. This still includes the description, properties and children and can be large. |
 | Discover candidates by intent | `wl -q query "release notes" --limit 5`. Use `find` for keyword matching or if semantic search is unavailable. |
 | Find duplicate-title candidates | `wl -q find "release notes" --in title --all`. Check keyword variants and the project or schedule scope as needed. |
-| See projects and a few open tasks | `wl -q projects --limit 10`; `wl -q ls --root 42 --status TODO,DOING,WAIT --sort pri --limit 10`. Use `--parent 42` for direct children only. |
+| See projects and a few open tasks | `wl -q projects --limit 10`; `wl overview 42` for one project's bounded counts (direct / subtree / tag-linked), active children, top recent descendants and own recent logs; `wl -q ls --root 42 --status TODO,DOING,WAIT --sort pri --limit 10`. Use `--parent 42` for direct children only. |
 | See recent activity in a project subtree | `wl -q ls --root 42 --all --sort updated --limit 5`. Order is by last log time, falling back to creation time. `--all` includes completed tasks. |
 | See a day's overview, plan or recap | `wl day yesterday --overview` for bounded full-set counts, check-ins, goal, top open tasks (`--limit 0` for all) and recap preview; `wl -q day yesterday` for the full plan; `wl recap --date yesterday` for read-only full recap. |
 | Locate recent logs without their bodies | `wl logs --id 42 --tail 5 --no-body` |

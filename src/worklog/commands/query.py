@@ -739,6 +739,228 @@ def cmd_projects(args, con):
     return TextRenderable(json_result, _render)
 
 
+@output_format
+def cmd_overview(args, con):
+    """`wl overview <id>` — bounded project/node overview in one command.
+    Separates three membership scopes explicitly:
+      - direct_children: nodes with parent_id == id
+      - subtree: all live descendants (excluding id itself)
+      - tag_linked: workitems outside subtree sharing a semantic tag with id
+    Projects columns and limits at query time; skips log bodies except bounded previews."""
+    nid = args.id
+    node = Node.get(con, nid)
+    if not node:
+        die(f"node #{nid} not found")
+    limit = getattr(args, "limit", None)
+    if limit is None:
+        limit = 5
+    if limit < 0:
+        die("--limit must be >= 0")
+    logs_limit = getattr(args, "logs", None)
+    if logs_limit is None:
+        logs_limit = 2
+    if logs_limit < 0:
+        die("--logs must be >= 0")
+    inc_cancel = getattr(args, "show_canceled", False)
+    cfrag, cparams = _status_filter_sql(include_canceled=inc_cancel, col="status")
+    cancel_sql = (" AND " + cfrag) if cfrag else ""
+
+    # 1. Direct children: projected columns only
+    direct_rows = con.execute(
+        f"SELECT id, title, status, priority FROM node "
+        f"WHERE parent_id = ? AND {_db.ALIVE}{cancel_sql} "
+        f"ORDER BY priority NULLS LAST, id",
+        [nid] + cparams,
+    ).fetchall()
+    direct_by_status = {}
+    direct_active = []
+    for r in direct_rows:
+        st = r["status"] or "TODO"
+        direct_by_status[st] = direct_by_status.get(st, 0) + 1
+        if st in ("DOING", "WAIT"):
+            direct_active.append({
+                "id": r["id"],
+                "title": r["title"],
+                "status": st,
+                "priority": r["priority"],
+            })
+
+    # 2. Subtree (all descendants, excluding self)
+    desc_ids = sorted(i for i in _collect_descendants(con, nid) if i != nid)
+    subtree_by_status = {}
+    subtree_total = 0
+    recent_items = []
+    if desc_ids:
+        ph = ",".join("?" * len(desc_ids))
+        for r in con.execute(
+            f"SELECT COALESCE(status, 'TODO') AS st, COUNT(*) AS c FROM node "
+            f"WHERE id IN ({ph}) AND {_db.ALIVE}{cancel_sql} GROUP BY st",
+            desc_ids + cparams,
+        ):
+            subtree_by_status[r["st"]] = r["c"]
+            subtree_total += r["c"]
+
+        # Top-N recent descendants ordered by latest log time (fallback created_at), then id desc
+        sql_limit = "" if limit == 0 else f" LIMIT {int(limit)}"
+        recent_rows = con.execute(
+            f"""SELECT n.id, n.title, n.status, n.priority, n.created_at,
+                       l.id AS last_log_id, l.logged_at AS last_log_at,
+                       COALESCE(l.logged_at, n.created_at) AS sort_at
+                FROM node n
+                LEFT JOIN log l ON l.id = (
+                    SELECT l2.id FROM log l2
+                    WHERE l2.node_id = n.id AND l2.{_db.ALIVE}
+                    ORDER BY l2.logged_at DESC, l2.id DESC LIMIT 1
+                )
+                WHERE n.id IN ({ph}) AND n.{_db.ALIVE}{cancel_sql}
+                ORDER BY sort_at DESC, n.id DESC{sql_limit}""",
+            desc_ids + cparams,
+        ).fetchall()
+        for r in recent_rows:
+            item = {
+                "id": r["id"],
+                "title": r["title"],
+                "status": r["status"] or "TODO",
+                "priority": r["priority"],
+                "updated_at": r["sort_at"],
+                "last_log_id": r["last_log_id"],
+            }
+            if r["last_log_id"] is not None:
+                item["log_cmd"] = f"wl log show L{r['last_log_id']}"
+            recent_items.append(item)
+
+    # 3. Tag-linked workitems OUTSIDE the subtree (shares semantic tags with project)
+    proj_tags = sorted({r["tag"] for r in _db.query(con, "tag", cols="tag", node_id=nid)} - GENERIC_TAGS)
+    tag_linked_by_status = {}
+    tag_linked_total = 0
+    if proj_tags:
+        desc_set = set(desc_ids) | {nid}
+        tag_rows = nodes_with_tag(con, proj_tags, types=("task", "meetlog", "habit"), cols="id, status")
+        for r in tag_rows:
+            if r["id"] in desc_set:
+                continue
+            st = r["status"] or "TODO"
+            if not inc_cancel and st == "CANCELED":
+                continue
+            tag_linked_by_status[st] = tag_linked_by_status.get(st, 0) + 1
+            tag_linked_total += 1
+
+    # 4. Node's own recent logs (COUNT + LIMIT at SQL level)
+    own_logs_total = con.execute(
+        f"SELECT COUNT(*) FROM log WHERE node_id = ? AND {_db.ALIVE}", (nid,)
+    ).fetchone()[0]
+    own_logs = []
+    if logs_limit > 0 and own_logs_total > 0:
+        for r in con.execute(
+            f"SELECT id, logged_at, body FROM log WHERE node_id = ? AND {_db.ALIVE} "
+            f"ORDER BY logged_at DESC, id DESC LIMIT ?",
+            (nid, logs_limit),
+        ):
+            first_line = next((ln.strip() for ln in (r["body"] or "").splitlines() if ln.strip()), "")
+            preview = (first_line[:80] + "…") if len(first_line) > 80 else first_line
+            own_logs.append({
+                "id": r["id"],
+                "logged_at": r["logged_at"],
+                "preview": preview,
+                "full_cmd": f"wl log show L{r['id']}",
+            })
+
+    data = {
+        "node": {
+            "id": node["id"],
+            "title": node["title"],
+            "status": node["status"],
+            "priority": node["priority"],
+            "parent_id": node["parent_id"],
+            "type": node_type(con, nid),
+        },
+        "direct_children": {
+            "total": len(direct_rows),
+            "by_status": direct_by_status,
+        },
+        "direct_active": direct_active,
+        "subtree": {
+            "total": subtree_total,
+            "by_status": subtree_by_status,
+            "excludes_self": True,
+        },
+        "tag_linked": {
+            "total": tag_linked_total,
+            "by_status": tag_linked_by_status,
+            "shared_tags": proj_tags,
+            "excludes_subtree": True,
+        },
+        "recent_descendants": {
+            "total": subtree_total,
+            "shown": len(recent_items),
+            "omitted": max(0, subtree_total - len(recent_items)),
+            "sort": "last_log_at_desc_fallback_created_at",
+            "includes_terminal": True,
+            "items": recent_items,
+            "full_cmd": f"wl ls --root {nid} --all --sort updated",
+        },
+        "recent_logs": {
+            "total": own_logs_total,
+            "shown": len(own_logs),
+            "omitted": max(0, own_logs_total - len(own_logs)),
+            "items": own_logs,
+            "more_cmd": f"wl logs --id {nid} --tail {max(own_logs_total, 5)} --no-body",
+        },
+        "detail_cmd": f"wl show {nid}",
+    }
+
+    def _render():
+        n = data["node"]
+        pri = _pri_marker(n["priority"])
+        st = f" [{n['status']}]" if n["status"] else ""
+        parent = n["parent_id"] if n["parent_id"] is not None else "-"
+        out(_c(f"#{n['id']}", "id") + " " + pri + _c(st, "meta") + " " + _c(n["title"], "header")
+            + " " + _c(f"parent={parent}", "meta"))
+
+        def _fmt_counts(by_st):
+            order = ("DOING", "WAIT", "TODO", "LATER", "DEFERRED", "DONE", "CANCELED")
+            bits = [f"{k}:{by_st[k]}" for k in order if by_st.get(k)]
+            return ", ".join(bits) if bits else "none"
+
+        dc = data["direct_children"]
+        st_sub = data["subtree"]
+        tl = data["tag_linked"]
+        out(_c(f"  direct children ({dc['total']}): {_fmt_counts(dc['by_status'])}", "meta"))
+        out(_c(f"  subtree ({st_sub['total']}, excl. self): {_fmt_counts(st_sub['by_status'])}", "meta"))
+        if tl["shared_tags"]:
+            out(_c(f"  tag-linked ({tl['total']}, tags={','.join(tl['shared_tags'])}, excl. subtree): "
+                   f"{_fmt_counts(tl['by_status'])}", "meta"))
+        else:
+            out(_c("  tag-linked (0): none", "meta"))
+
+        if data["direct_active"]:
+            out(_c(f"  direct active ({len(data['direct_active'])}):", "header"))
+            for item in data["direct_active"]:
+                out("    " + _status_marker(item["status"]) + " " + _c(f"#{item['id']}", "id") + " " + _c(item["title"]))
+
+        rd = data["recent_descendants"]
+        if rd["items"]:
+            out(_c(f"  recent descendants ({rd['shown']}/{rd['total']}, by last log time, incl. terminal):", "header"))
+            for item in rd["items"]:
+                lid_str = f" (L{item['last_log_id']})" if item["last_log_id"] else ""
+                out("    " + _status_marker(item["status"]) + " " + _c(f"#{item['id']}", "id") + " "
+                    + _c(item["title"]) + _c(lid_str, "meta"))
+            if rd["omitted"]:
+                out(_c(f"    … {rd['omitted']} omitted; all: {rd['full_cmd']}", "meta"))
+
+        rl = data["recent_logs"]
+        if rl["items"]:
+            out(_c(f"  project logs ({rl['shown']}/{rl['total']}):", "header"))
+            for lg in rl["items"]:
+                when = _tu.utc_to_local(lg["logged_at"])[:16] if lg["logged_at"] else ""
+                out("    " + _c(f"L{lg['id']}", "id") + " " + _c(when, "meta") + " "
+                    + _c(lg["preview"]) + " " + _c(f"({lg['full_cmd']})", "meta"))
+            if rl["omitted"]:
+                out(_c(f"    … {rl['omitted']} earlier log(s) omitted; list: {rl['more_cmd']}", "meta"))
+
+    return TextRenderable(data, _render)
+
+
 @text_renderer("types")
 def _render_types(data):
     from collections import OrderedDict

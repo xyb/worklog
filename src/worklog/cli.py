@@ -1380,6 +1380,22 @@ More: `wl help projects` (vs `wl tree --by project` / `wl ls --para project`).""
     pj.add_argument("--top", type=int, metavar="N",
                     help="top N by priority+id (semantics: high-priority active projects)")
 
+    ov = add_cmd(sub, "overview", cmd_overview, parents=[output_parent],
+        help="bounded project/node overview: direct, subtree, and tag-linked counts + recent items + own logs",
+        description="Bounded single-command overview of a project or node. Separates direct children, full subtree (excluding self), and tag-linked workitems outside the subtree. Lists direct DOING/WAIT nodes, top-N recent descendants ordered by latest log time (fallback created_at, including terminal statuses), and the node's own recent logs with real IDs and expansion commands.",
+        epilog="""\
+Common examples:
+  wl overview 45                     # bounded project overview (default --limit 5 --logs 2)
+  wl overview 45 --limit 10 --logs 3 # show more recent descendants and own logs
+  wl overview 45 -o json             # structured overview payload
+
+More: `wl help projects` · `wl help ls`.""")
+    ov.add_argument("id", type=int, help="project or node id")
+    ov.add_argument("--limit", type=int, default=5, metavar="N",
+                    help="max recent descendants to list (default 5, 0 = all)")
+    ov.add_argument("--logs", type=int, default=2, metavar="N",
+                    help="max own recent logs to preview (default 2, 0 = none)")
+
     add_cmd(sub, "changes", cmd_changes, parents=[window, output_parent],
         help="per-project changes in a time window (added / done / log counts)",
         description="What happened to each project in a time window: tasks added, tasks closed, new log count. Good input for weekly reports and Linear updates.",
@@ -1991,6 +2007,7 @@ from .commands import (
     _show_one,
     cmd_ls,
     cmd_projects,
+    cmd_overview,
     cmd_types,
     cmd_tags,
     cmd_props,

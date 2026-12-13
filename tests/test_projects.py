@@ -157,6 +157,130 @@ class TestTypesEmpty:
         assert code == 0 and "no type.*/date.* props yet" in out
 
 
+class TestProjectOverview:
+    """Bounded project overview (`wl overview <id>`): answers the 5 project questions in one
+    command, separates direct children / subtree / tag-linked scopes, projects & limits at query
+    time, and supports exact expansion via real node and log IDs."""
+
+    def _seed_project(self, cli):
+        cli("add", "Core Platform", "--para", "project", "-p", "A", "-t", "work", "-t", "plat")  # #1
+        # Add 15 own project logs (so overview --logs 2 actually bounds them)
+        for i in range(1, 16):
+            cli("log", "1", f"project milestone {i} " + ("detail " * 20), "--date", f"2026-06-{i:02d}", "--keep-status")
+        # Direct children: 2 DOING, 1 WAIT, 2 DONE, 2 TODO
+        cli("add", "Direct doing 1", "--parent", "1", "-p", "A")    # #2
+        cli("log", "2", "working on API", "--date", "2026-06-20")
+        cli("start", "2")
+        cli("stop", "2")
+        cli("add", "Direct doing 2", "--parent", "1", "-p", "B")    # #3
+        cli("log", "3", "working on cache", "--date", "2026-06-19")
+        cli("start", "3")
+        cli("stop", "3")
+        cli("add", "Direct wait 1", "--parent", "1", "-p", "A")     # #4
+        cli("log", "4", "blocked on vendor", "--date", "2026-06-21")
+        cli("wait", "4")
+        cli("add", "Direct done 1", "--parent", "1", "-p", "B")     # #5
+        cli("log", "5", "shipped v1", "--date", "2026-06-22")
+        cli("done", "5")
+        cli("add", "Direct done 2", "--parent", "1", "-p", "C")     # #6
+        cli("done", "6")
+        cli("add", "Direct todo 1", "--parent", "1", "-p", "C")     # #7
+        cli("add", "Direct todo 2", "--parent", "1", "-p", "C")     # #8
+        # Grandchild under #2 (in subtree, NOT a direct child)
+        cli("add", "Nested subtask", "--parent", "2", "-p", "A")    # #9
+        cli("log", "9", "deepest recent update", "--date", "2026-06-23", "--keep-status")
+        # Tag-linked task outside subtree (shares semantic tag `plat`, parent is root)
+        cli("add", "External tag-linked task", "-t", "plat", "-p", "B")  # #10
+        return 1
+
+    def test_overview_five_questions_and_scopes_json(self, cli):
+        """JSON overview answers A-E and explicitly separates direct/subtree/tag_linked scopes."""
+        import json
+        pid = self._seed_project(cli)
+        code, out, _ = cli("-o", "json", "overview", str(pid), "--limit", "5", "--logs", "2")
+        assert code == 0
+        data = json.loads(out)
+        # A: identity
+        assert data["node"]["id"] == pid
+        assert data["node"]["title"] == "Core Platform"
+        assert data["node"]["priority"] == "A"
+        # B: direct children counts (7 direct children: 2 DOING, 1 WAIT, 2 DONE, 2 TODO)
+        assert data["direct_children"]["total"] == 7
+        assert data["direct_children"]["by_status"] == {"DOING": 2, "WAIT": 1, "DONE": 2, "TODO": 2}
+        # C: direct active (DOING/WAIT)
+        active_ids = {item["id"] for item in data["direct_active"]}
+        assert active_ids == {2, 3, 4}
+        # Scopes separated: subtree has 8 (7 direct + 1 grandchild #9); tag_linked has 1 (#10)
+        assert data["subtree"]["total"] == 8
+        assert data["tag_linked"]["total"] == 1
+        assert "plat" in data["tag_linked"]["shared_tags"]
+        # D: recent descendants (top 5 by last log time, fallback created_at; includes terminal)
+        recent = data["recent_descendants"]
+        assert recent["total"] == 8
+        assert recent["shown"] == 5
+        assert recent["omitted"] == 3
+        assert recent["includes_terminal"] is True
+        # Matches `wl ls --root <pid> --all --sort updated --limit 5 -o json`
+        code_ls, out_ls, _ = cli("-o", "json", "ls", "--root", str(pid), "--all", "--sort", "updated", "--limit", "5")
+        assert code_ls == 0
+        expected_ids = [row["id"] for row in json.loads(out_ls)]
+        assert [item["id"] for item in recent["items"]] == expected_ids
+        # Exact expansion of grandchild #9's latest log via real LID
+        item_9 = next(item for item in recent["items"] if item["id"] == 9)
+        lid_9 = item_9["last_log_id"]
+        assert isinstance(lid_9, int)
+        code_l, out_l, _ = cli("log", "show", f"L{lid_9}")
+        assert code_l == 0 and "deepest recent update" in out_l
+        # E: project's own recent logs (2 of 15)
+        plogs = data["recent_logs"]
+        assert plogs["total"] == 15
+        assert plogs["shown"] == 2
+        assert plogs["omitted"] == 13
+        assert plogs["items"][0]["full_cmd"] == f"wl log show L{plogs['items'][0]['id']}"
+
+    def test_overview_text_jsonl_toon_and_missing_node(self, cli):
+        """Text, JSONL, TOON formats work; missing node exits non-zero."""
+        import json
+        pid = self._seed_project(cli)
+        code, txt, _ = cli("--color", "never", "overview", str(pid))
+        assert code == 0
+        assert f"#{pid}" in txt and "Core Platform" in txt
+        assert "direct children" in txt and "subtree" in txt and "tag-linked" in txt
+        assert "wl log show L" in txt
+        code_jl, jl, _ = cli("-o", "jsonl", "overview", str(pid))
+        assert code_jl == 0 and json.loads(jl.strip())["node"]["id"] == pid
+        code_t, toon, _ = cli("-o", "toon", "overview", str(pid))
+        assert code_t == 0 and "Core Platform" in toon
+        code_err, _, _ = cli("overview", "99999")
+        assert code_err != 0
+
+    def test_overview_reduces_reads_and_bytes_vs_show(self, cli, tmp_db):
+        """wl overview uses fewer SQL queries and fewer UTF-8 bytes than wl show."""
+        pid = self._seed_project(cli)
+        con = tmp_db.db_connect()
+
+        def _measure(argv):
+            queries = []
+            con.set_trace_callback(queries.append)
+            try:
+                from worklog import cli as wl_cli
+                import io, contextlib
+                buf = io.StringIO()
+                p = wl_cli.build_parser()
+                ns = p.parse_args(argv)
+                with contextlib.redirect_stdout(buf):
+                    wl_cli.HANDLERS[ns.cmd](ns, con)
+                return len(queries), len(buf.getvalue().encode("utf-8"))
+            finally:
+                con.set_trace_callback(None)
+
+        show_q, show_b = _measure(["show", str(pid), "--all-timeline"])
+        ov_q, ov_b = _measure(["overview", str(pid)])
+        assert ov_q < show_q, f"expected fewer SQL queries: overview={ov_q} vs show={show_q}"
+        assert ov_b < show_b, f"expected fewer UTF-8 bytes: overview={ov_b} vs show={show_b}"
+
+
+
 class TestProjectsLimitWindow:
     """--limit + --week window (from test_ux)"""
     def test_projects_limit(self, cli):
