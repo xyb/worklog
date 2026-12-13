@@ -544,6 +544,22 @@ class TestLogsCompactMachine:
         assert data["total"] == 2 and data["shown"] == 1 and data["omitted"] == 1 and data["next_offset"] == 1
         assert "Straße alpha 1" in data["items"][0]["body"]
 
+    def test_compact_color_always_escapes_markup_in_body(self, cli):
+        """Real Rich color output renders literal [/] and Rich tags in compact log bodies."""
+        import re
+        title = "Task [/] [cyan]title[/cyan]"
+        body = "Note with [/] and [bold]tag[/bold] inside"
+        cli("add", title)
+        cli("log", "1", body, "--date", "2026-06-18", "--keep-status")
+
+        code, out, err = cli("--color", "always", "logs", "--id", "1", "--compact")
+        assert code == 0, f"unexpected error: {err}"
+        assert "\x1b[" in out  # real Rich ANSI color output
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        assert title in plain
+        assert body in plain
+
+
 
 class TestLogsLimitAndIdTail:
     """--limit cap + --id --tail (from test_ux)"""

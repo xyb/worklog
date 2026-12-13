@@ -959,14 +959,16 @@ def cmd_overview(args, con):
         if data["direct_active"]:
             out(_c(f"  direct active ({len(data['direct_active'])}):", "header"))
             for item in data["direct_active"]:
-                out("    " + _status_marker(item["status"]) + " " + _c(f"#{item['id']}", "id") + " " + _c(item["title"]))
+                mk = _c(_status_marker(item["status"]), _STATUS_STYLE.get(item["status"], "todo"))
+                out("    " + mk + " " + _c(f"#{item['id']}", "id") + " " + _c(item["title"]))
 
         rd = data["recent_descendants"]
         if rd["items"]:
             out(_c(f"  recent descendants ({rd['shown']}/{rd['total']}, by last log time, incl. terminal):", "header"))
             for item in rd["items"]:
                 lid_str = f" (L{item['last_log_id']})" if item["last_log_id"] else ""
-                out("    " + _status_marker(item["status"]) + " " + _c(f"#{item['id']}", "id") + " "
+                mk = _c(_status_marker(item["status"]), _STATUS_STYLE.get(item["status"], "todo"))
+                out("    " + mk + " " + _c(f"#{item['id']}", "id") + " "
                     + _c(item["title"]) + _c(lid_str, "meta"))
             if rd["omitted"]:
                 out(_c(f"    … {rd['omitted']} omitted; all: {rd['full_cmd']}", "meta"))
@@ -1769,7 +1771,7 @@ def cmd_logs(args, con):
                 line = _c(f"#L{it['id']}", "id") + " " + _c(it["logged_at"][:16], "meta") + " " + _c(f"#{it['node_id']}", "id") + " " + _c(it["title"])
                 if not no_body and it.get("body"):
                     first = next((ln.strip() for ln in it["body"].splitlines() if ln.strip()), "")
-                    line += " · " + (first[:80] + "…" if len(first) > 80 else first)
+                    line += " · " + _c(first[:80] + "…" if len(first) > 80 else first)
                 out(line)
 
         return TextRenderable(compact_payload, _render_compact)

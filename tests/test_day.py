@@ -622,3 +622,27 @@ class TestDayOverview:
         assert ov_q < full_q, f"expected fewer SQL queries: overview={ov_q} vs full={full_q}"
         assert ov_b < full_b, f"expected fewer UTF-8 bytes: overview={ov_b} vs full={full_b}"
 
+    def test_overview_color_always_escapes_status_marker_and_markup(self, cli):
+        """Real Rich color output renders DOING [/] and markup-bearing titles without MarkupError."""
+        import json, re
+        target = "2026-06-18"
+        title = "Fix [/] and [bold]tag[/bold] in [[doc]]"
+        cli("add", title, "-p", "A", "--sched", target)
+        cli("log", "1", "working on [/] markup")  # TODO -> DOING (status marker is [/])
+        cli("add", "Goal target [/] [red]x[/red]", "-p", "B", "--sched", target)
+        cli("log", "2", "goal target in progress")  # TODO -> DOING (status marker is [/])
+        cli("recap", "recap with [/] and [italic]note[/italic]", "--date", target)
+        code_g, out_g, _ = cli("-o", "json", "day", target, "--overview")
+        assert code_g == 0
+        day_id = json.loads(out_g)["node_id"]
+        cli("goal", "set", str(day_id), "Ship [/] safely", "2")
+
+        code, out, err = cli("--color", "always", "day", target, "--overview")
+        assert code == 0, f"unexpected error: {err}"
+        assert "\x1b[" in out  # real Rich ANSI color output
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        assert "  [/] " in plain
+        assert title in plain
+        assert "Goal target [/] [red]x[/red]" in plain
+
+

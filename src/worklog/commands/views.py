@@ -758,7 +758,8 @@ def _render_day_overview(data, capped=None):
         prog_str = f" [{prog['done']}/{prog['total']}]" if prog else ""
         out(_c("🎯 " + data["goal"] + prog_str, "meta"))
         for gt in data.get("goal_targets", []):
-            out("  " + _status_marker(gt["status"]) + " " + _c(f"#{gt['id']}", "id") + " " + _c(gt["title"]))
+            mk = _c(_status_marker(gt["status"]), _STATUS_STYLE.get(gt["status"], "todo"))
+            out("  " + mk + " " + _c(f"#{gt['id']}", "id") + " " + _c(gt["title"]))
 
     # counts
     c = data["counts"]
@@ -784,8 +785,9 @@ def _render_day_overview(data, capped=None):
         for item in ot["items"]:
             pri_tag = f" [#{item['priority']}]" if item["priority"] else ""
             plan_tag = "" if item["planned"] else " (unplanned)"
+            mk = _c(_status_marker(item["status"]), _STATUS_STYLE.get(item["status"], "todo"))
             out(
-                "  " + _status_marker(item["status"])
+                "  " + mk
                 + _c(pri_tag, "pri_" + item["priority"].lower() if item["priority"] else "meta")
                 + " " + _c(f"#{item['id']}", "id")
                 + " " + _c(item["title"])

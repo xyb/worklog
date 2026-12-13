@@ -279,6 +279,23 @@ class TestProjectOverview:
         assert ov_q < show_q, f"expected fewer SQL queries: overview={ov_q} vs show={show_q}"
         assert ov_b < show_b, f"expected fewer UTF-8 bytes: overview={ov_b} vs show={show_b}"
 
+    def test_overview_color_always_escapes_status_marker_and_markup(self, cli):
+        """Real Rich color output renders DOING [/] and markup-bearing titles without MarkupError."""
+        import re
+        cli("add", "Project [/] [bold]Core[/bold]", "--para", "project", "-p", "A")
+        child_title = "Child [/] [red]alert[/red]"
+        cli("add", child_title, "--parent", "1", "-p", "A")
+        cli("log", "2", "active with [/] markup")  # TODO -> DOING (status marker is [/])
+
+        code, out, err = cli("--color", "always", "overview", "1")
+        assert code == 0, f"unexpected error: {err}"
+        assert "\x1b[" in out  # real Rich ANSI color output
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        assert "    [/] " in plain
+        assert "Project [/] [bold]Core[/bold]" in plain
+        assert child_title in plain
+
+
 
 
 class TestProjectsLimitWindow:
