@@ -305,6 +305,10 @@ def _wrap_display(text, width):
     # strip trailing spaces left on each line by the space-token handling
     return [ln.rstrip() if ln.strip() else ln for ln in lines] or [""]
 
+_VALID_STATUSES = frozenset({"TODO", "DOING", "LATER", "WAIT", "DONE", "DEFERRED", "CANCELED"})
+_VALID_PRIORITIES = ("A", "B", "C")
+
+
 def _validate_title(title):
     """Shared title validation for single-write, edit, and bulk import/apply:
     must be a non-empty single-line string (no embedded CR/LF)."""
@@ -314,6 +318,37 @@ def _validate_title(title):
     if "\n" in cleaned or "\r" in cleaned:
         raise ValueError("title must be a single line (put extra detail in --body)")
     return cleaned
+
+
+def _validate_status(status):
+    """Shared status validation across add / edit / apply / import."""
+    if status is None:
+        return None
+    if not isinstance(status, str) or status not in _VALID_STATUSES:
+        raise ValueError(f"invalid status '{status}' (valid: {'/'.join(sorted(_VALID_STATUSES))})")
+    return status
+
+
+def _validate_priority(priority):
+    """Shared priority validation across add / edit / apply / import."""
+    if priority is None:
+        return None
+    if not isinstance(priority, str) or priority not in _VALID_PRIORITIES:
+        raise ValueError(f"invalid priority '{priority}' (A/B/C)")
+    return priority
+
+
+def _validate_deadline(deadline):
+    """Shared deadline validation across add / edit / apply / import.
+    Accepts any concrete date (_resolve_concrete_date) and normalizes to YYYY-MM-DD."""
+    if deadline is None:
+        return None
+    if not isinstance(deadline, str) or not deadline.strip():
+        raise ValueError("deadline cannot be empty")
+    try:
+        return _resolve_concrete_date(deadline)
+    except ValueError:
+        raise ValueError(f"invalid deadline '{deadline}' (expected YYYY-MM-DD or concrete date)")
 
 
 def _validate_log_body(entry):

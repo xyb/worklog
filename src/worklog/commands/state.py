@@ -37,8 +37,11 @@ from ..helpers import (
     _status_marker,
     _term_width,
     _truncate_log_body,
-    _validate_title,
+    _validate_deadline,
     _validate_log_body,
+    _validate_priority,
+    _validate_status,
+    _validate_title,
     _display_width,
     _parse_duration_mins,
     _resolve_log_at,
@@ -205,7 +208,7 @@ def _add_relations(con, node_id, args):
 def _add_log_and_metrics(con, node_id, args, at_ts):
     """`wl add --log` / `--metric`: insert the log (sharing the resolved --at instant), then attach
     datapoint(s) onto that carrier — or a dedicated `metric` carrier log when there's no --log, so
-    every datapoint still hangs off a log. Returns (log_hint, metric_hint)."""
+    every datapoint still hangs off a log. Returns (log_hint, metric_hint, created_log_id)."""
     log_hint = ""
     created_log_id = None
     log_body = getattr(args, "log", None)
@@ -216,7 +219,7 @@ def _add_log_and_metrics(con, node_id, args, at_ts):
             created_log_id = Log.insert(con, {"node_id": node_id, "logged_at": at_ts, "body": log_body.strip()})
         else:
             created_log_id = _insert_log(con, node_id, log_body.strip())
-        log_hint = " + log"
+        log_hint = f" + log #L{created_log_id}"
     metric_hint = ""
     specs = getattr(args, "metric", None)
     if specs:
@@ -229,7 +232,7 @@ def _add_log_and_metrics(con, node_id, args, at_ts):
             })
         nm = attach_metric_specs(con, mlog_id, node_id, specs, at=at_ts or None)
         metric_hint = f" + {nm} metric(s)"
-    return log_hint, metric_hint
+    return log_hint, metric_hint, created_log_id
 
 
 @output_format
@@ -261,7 +264,10 @@ def cmd_add(args, con):
                 prop_warnings.append(_c(f"⚠ {key}={val} overrides earlier {key}={props[key]}", "later"))
             props[key] = val
     if args.deadline:
-        deadline = args.deadline
+        try:
+            deadline = _validate_deadline(args.deadline)
+        except ValueError as e:
+            die(str(e))
     else:
         deadline = None
 
@@ -273,7 +279,13 @@ def cmd_add(args, con):
         _eff[_nt.K_PARA] = para
     derived_type = node_type_from_props(_eff)
     # Default a work item (task / habit) to TODO — but NOT a time node / meetlog / area / project.
-    status = args.status
+    try:
+        status = _validate_status(args.status)
+        priority = _validate_priority(args.priority)
+        if getattr(args, "log", None) is not None:
+            _validate_log_body(args.log)
+    except ValueError as e:
+        die(str(e))
     if not status and derived_type in ("task", "habit"):
         status = "TODO"
     # Duplicate check (warn only, never block): a related open task/project may already exist,
@@ -309,7 +321,7 @@ def cmd_add(args, con):
     try:
         node_id = create_node(
             con, title=args.title, parent_id=args.parent, status=status,
-            priority=args.priority, scheduled_date=scheduled, deadline_date=deadline,
+            priority=priority, scheduled_date=scheduled, deadline_date=deadline,
             body=args.body, created_at=now,
             closed_at=(now if closed_at == "__NOW__" else (closed_at or None)),
             para=para, props=props)
@@ -321,11 +333,14 @@ def cmd_add(args, con):
     sched_hint = _add_sched(con, node_id, args)
     link_hint = _add_link(con, node_id, args)
     rel_hint = _add_relations(con, node_id, args)
-    log_hint, metric_hint = _add_log_and_metrics(con, node_id, args, at_ts)
+    log_hint, metric_hint, created_log_id = _add_log_and_metrics(con, node_id, args, at_ts)
 
     con.commit()
     from .query import _node_summary_view
     result = _node_summary_view(con, Node.get(con, node_id))
+    if created_log_id is not None:
+        from dataclasses import asdict
+        result = {**asdict(result), "log_id": created_log_id}
     st = (" " + _c(f"[{status}]", _STATUS_STYLE.get(status, "todo"))) if status else ""
     # echo the node's DERIVED type (post --prop) so a `--prop type.habit` add reports "habit", not "task"
     echo_type = node_type(con, node_id)
@@ -1577,6 +1592,15 @@ def _bulk_status_change(con, args, new_status, *, close=False, reopen=False, msg
         except ValueError as e:
             die(f"{e}")
 
+    # --log validation before any clock/status write
+    raw_log = getattr(args, "log", None)
+    log_body = None
+    if raw_log is not None:
+        try:
+            log_body = _validate_log_body(raw_log).strip()
+        except ValueError as e:
+            die(str(e))
+
     # terminal (done/cancel) → close any open clock so it doesn't keep timing after close. Done
     # FIRST, before any write below, because it validates the backdated --at and may die() on a
     # contradictory one — no --log/status write should land if the whole op is rejected.
@@ -1584,16 +1608,15 @@ def _bulk_status_change(con, args, new_status, *, close=False, reopen=False, msg
         _close_open_clocks(con, ids, at=at_ts)
 
     # --log: insert log first (use at_ts; default to NOW if no at)
-    log_body = getattr(args, "log", None)
-    if log_body:
-        log_body = log_body.strip()
+    log_ids = {}
     if log_body:
         for nid in ids:
             if at_ts:
                 # at_ts is already UTC — insert directly (avoid _insert_log re-localizing)
-                Log.insert(con, {"node_id": nid, "logged_at": at_ts, "body": log_body})
+                lid = Log.insert(con, {"node_id": nid, "logged_at": at_ts, "body": log_body})
             else:
-                _insert_log(con, nid, log_body)
+                lid = _insert_log(con, nid, log_body)
+            log_ids[nid] = lid
 
     changes = {"status": new_status}
     if close:
@@ -1605,13 +1628,22 @@ def _bulk_status_change(con, args, new_status, *, close=False, reopen=False, msg
     con.commit()
     label = msg or ("reopened → " + new_status if reopen else "→ " + new_status)
     note = f" @{_tu.utc_to_local(at_ts)[11:16]}" if at_ts else ""
-    log_hint = " + log" if log_body else ""
     from .query import _node_summary_view
-    result = [_node_summary_view(con, n) for n in Node.gets(con, ids) if n]
+    from dataclasses import asdict
+    result = []
+    for n in Node.gets(con, ids):
+        if not n:
+            continue
+        summary = _node_summary_view(con, n)
+        if n["id"] in log_ids:
+            result.append({**asdict(summary), "log_id": log_ids[n["id"]]})
+        else:
+            result.append(summary)
 
     def _render():
         for nid in ids:
-            out(f"✓ #{nid} {label}{note}{log_hint}")
+            lhint = f" + log #L{log_ids[nid]}" if nid in log_ids else ""
+            out(f"✓ #{nid} {label}{note}{lhint}")
 
     return TextRenderable(result, _render)
 
@@ -1720,7 +1752,10 @@ def cmd_node_edit(args, con):
         except ValueError as e:
             die(str(e))
     if args.priority is not None:
-        changes["priority"] = args.priority
+        try:
+            changes["priority"] = _validate_priority(args.priority)
+        except ValueError as e:
+            die(str(e))
     if args.body is not None:
         changes["body"] = args.body
     if args.scheduled is not None:
@@ -1729,7 +1764,10 @@ def cmd_node_edit(args, con):
         except ValueError as e:
             die(f"{e}")
     if args.deadline is not None:
-        changes["deadline_date"] = args.deadline or None
+        try:
+            changes["deadline_date"] = _validate_deadline(args.deadline) if args.deadline else None
+        except ValueError as e:
+            die(str(e))
     para = getattr(args, "para", None)
     if not changes and para is None:
         die("nothing to edit (give --title / --priority / --para / --body / --scheduled / --deadline)")
