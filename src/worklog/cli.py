@@ -1905,11 +1905,11 @@ More: `wl help logs` (vs `wl day` structured view / `wl show <id>` single-node t
     lg.add_argument("--all-logs", action="store_true",
                     help="full log expansion, no tail truncation (overrides default tail=3)")
     lg.add_argument("--limit", type=int, metavar="N",
-                    help="show only the first N logs (for non --by-task cases, to prevent flooding)")
+                    help="show only the first N logs (with --compact: default 10, --limit 0 for all)")
     lg.add_argument("--compact", action="store_true",
-                    help="bounded machine/text output: honours --tail/--limit/--offset/--no-body across json/jsonl/toon with total & next_offset")
-    lg.add_argument("--offset", type=int, default=0, metavar="N",
-                    help="with --compact: starting offset for pagination (default 0)")
+                    help="bounded machine/text output (default 10 logs, --limit 0 for all; pairs with --no-body/--tail/--offset; returns total, next_offset & full_cmd)")
+    lg.add_argument("--offset", type=int, default=None, metavar="N",
+                    help="with --compact: starting offset for pagination (default 0; cannot combine with --tail)")
 
     add_cmd(sub, "types", cmd_types, parents=[output_parent],
         help="list the type.*/date.* classification props in use + counts (raw, grouped by key)",

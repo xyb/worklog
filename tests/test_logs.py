@@ -435,6 +435,115 @@ class TestLogsCompactMachine:
         z = json.loads(z_out)
         assert z["total"] == 0 and z["items"] == [] and z["next_offset"] is None
 
+    def test_compact_default_limit_10_and_explicit_limit_0_and_legacy_unchanged(self, cli):
+        import json
+        cli("add", "task long")
+        for i in range(1, 14):
+            cli("log", "1", f"long entry {i} " + ("x" * 200), "--date", f"2026-06-{i:02d}", "--keep-status")
+
+        # Legacy non-compact JSON still returns all 13 as a plain list
+        code_legacy, out_legacy, _ = cli("-o", "json", "logs", "--id", "1")
+        assert code_legacy == 0
+        legacy = json.loads(out_legacy)
+        assert isinstance(legacy, list) and len(legacy) == 13
+
+        # Bare --compact defaults to 10 items with stable next_offset
+        code1, out1, _ = cli("-o", "json", "logs", "--id", "1", "--compact")
+        assert code1 == 0
+        p1 = json.loads(out1)
+        assert p1["total"] == 13 and p1["shown"] == 10 and p1["omitted"] == 3
+        assert p1["offset"] == 0 and p1["next_offset"] == 10
+
+        # Next page via --offset 10 returns remaining 3 with no overlap
+        code2, out2, _ = cli("-o", "json", "logs", "--id", "1", "--compact", "--offset", "10")
+        assert code2 == 0
+        p2 = json.loads(out2)
+        assert p2["total"] == 13 and p2["shown"] == 3 and p2["omitted"] == 10
+        assert p2["offset"] == 10 and p2["next_offset"] is None
+        ids1 = [x["id"] for x in p1["items"]]
+        ids2 = [x["id"] for x in p2["items"]]
+        assert set(ids1).isdisjoint(ids2) and len(ids1) + len(ids2) == 13
+
+        # Explicit --limit 0 returns all 13
+        code_all, out_all, _ = cli("-o", "json", "logs", "--id", "1", "--compact", "--limit", "0")
+        assert code_all == 0
+        all_data = json.loads(out_all)
+        assert all_data["total"] == 13 and all_data["shown"] == 13
+        assert all_data["omitted"] == 0 and all_data["next_offset"] is None
+
+    def test_compact_tail_rejects_limit_or_offset_and_tail_zero(self, cli):
+        import json
+        cli("add", "task tail")
+        for i in range(1, 6):
+            cli("log", "1", f"entry {i}", "--date", f"2026-06-{i:02d}", "--keep-status")
+
+        # --tail cannot be combined with --limit or --offset
+        c1, _, e1 = cli("-o", "json", "logs", "--id", "1", "--compact", "--tail", "3", "--limit", "2")
+        assert c1 != 0 and "--tail" in e1
+        c2, _, e2 = cli("-o", "json", "logs", "--id", "1", "--compact", "--tail", "3", "--offset", "1")
+        assert c2 != 0 and "--tail" in e2
+        c3, _, e3 = cli("-o", "json", "logs", "--id", "1", "--compact", "--tail", "3", "--offset", "0")
+        assert c3 != 0 and "--tail" in e3
+
+        # --tail 0 returns empty items without falling through to full list
+        c0, out0, _ = cli("-o", "json", "logs", "--id", "1", "--compact", "--tail", "0")
+        assert c0 == 0
+        d0 = json.loads(out0)
+        assert d0["total"] == 5 and d0["shown"] == 0 and d0["omitted"] == 5 and d0["next_offset"] is None
+
+    def test_compact_sql_fast_path_and_no_body(self, cli, monkeypatch):
+        import json
+        from worklog import cli as wl_cli
+        cli("add", "task sql")
+        for i in range(1, 6):
+            cli("log", "1", f"secret-body-{i}", "--date", f"2026-06-{i:02d}", "--keep-status")
+
+        traced = []
+        orig_connect = wl_cli.db_connect
+
+        def traced_connect(*a, **kw):
+            c = orig_connect(*a, **kw)
+            c.set_trace_callback(traced.append)
+            return c
+
+        monkeypatch.setattr(wl_cli, "db_connect", traced_connect)
+
+        # Forward pagination with --no-body uses SQL COUNT + LIMIT/OFFSET and skips log.body
+        code, out, _ = cli("-o", "json", "logs", "--id", "1", "--compact", "--no-body", "--limit", "2", "--offset", "1")
+        assert code == 0
+        data = json.loads(out)
+        assert data["total"] == 5 and data["shown"] == 2 and data["next_offset"] == 3
+        assert any("SELECT COUNT(*)" in q for q in traced)
+        assert any("LIMIT" in q and "OFFSET" in q for q in traced)
+        assert all("log.body" not in q for q in traced)
+
+        # --tail with --no-body uses SQL COUNT + DESC LIMIT and restores ascending order
+        traced.clear()
+        code_t, out_t, _ = cli("-o", "json", "logs", "--id", "1", "--compact", "--no-body", "--tail", "2")
+        assert code_t == 0
+        dt = json.loads(out_t)
+        assert dt["total"] == 5 and dt["shown"] == 2 and dt["offset"] == 3 and dt["next_offset"] is None
+        assert dt["items"][0]["id"] < dt["items"][1]["id"]
+        assert any("SELECT COUNT(*)" in q for q in traced)
+        assert any("ORDER BY log.logged_at DESC, log.id DESC LIMIT" in q for q in traced)
+        assert all("log.body" not in q for q in traced)
+
+    def test_compact_complex_filter_casefold_and_tag(self, cli):
+        import json
+        cli("add", "task one", "-t", "alpha")
+        cli("add", "task two", "-t", "beta")
+        cli("log", "1", "Straße alpha 1", "--date", "2026-06-01", "--keep-status")
+        cli("log", "1", "STRASSE alpha 2", "--date", "2026-06-02", "--keep-status")
+        cli("log", "1", "other alpha 3", "--date", "2026-06-03", "--keep-status")
+        cli("log", "2", "Straße beta 1", "--date", "2026-06-04", "--keep-status")
+
+        # --match casefold + --tag node filter keeps accurate total and pagination
+        code, out, _ = cli("-o", "json", "logs", "--tag", "alpha", "--match", "strasse", "--compact", "--limit", "1", "--offset", "0")
+        assert code == 0
+        data = json.loads(out)
+        assert data["total"] == 2 and data["shown"] == 1 and data["omitted"] == 1 and data["next_offset"] == 1
+        assert "Straße alpha 1" in data["items"][0]["body"]
+
 
 class TestLogsLimitAndIdTail:
     """--limit cap + --id --tail (from test_ux)"""

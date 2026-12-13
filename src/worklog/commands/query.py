@@ -1660,26 +1660,13 @@ def cmd_logs(args, con):
         params.append(until)
     where.append(f"log.{_db.ALIVE}")
     where.append(f"node.{_db.ALIVE}")
-    grouped = getattr(args, "group", "none") == "day"
-    cols = "log.id, log.node_id, log.logged_at, log.tag, log.body, node.title"
-    if grouped:
-        cols += ", node.status, node.priority"
-    sql = f"SELECT {cols} FROM log JOIN node ON log.node_id = node.id"
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY log.logged_at, log.id"
-    rows = con.execute(sql, params).fetchall()
-    # shared --tag/--para/--status filter: drop logs whose node doesn't match
-    nf = make_node_filter(con, args)
-    if nf:
-        rows = [r for r in rows if nf(r["node_id"])]
-    if match:
-        needle = match.casefold()
-        rows = [r for r in rows if needle in (r["body"] or "").casefold()]
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    from_sql = f"FROM log JOIN node ON log.node_id = node.id{where_sql}"
 
     if getattr(args, "compact", False):
-        total = len(rows)
-        offset = getattr(args, "offset", 0) or 0
+        default_limit = 10
+        raw_offset = getattr(args, "offset", None)
+        offset = 0 if raw_offset is None else raw_offset
         if offset < 0:
             die("--offset must be >= 0")
         tail = getattr(args, "tail", None)
@@ -1689,17 +1676,70 @@ def cmd_logs(args, con):
             die("--tail must be >= 0")
         if limit is not None and limit < 0:
             die("--limit must be >= 0")
-        if tail is not None and tail > 0:
-            selected = rows[-tail:]
-            next_offset = None
-        else:
-            sliced = rows[offset:]
-            if limit is not None and limit > 0:
-                selected = sliced[:limit]
-                next_offset = (offset + len(selected)) if (offset + len(selected) < total) else None
-            else:
-                selected = sliced
+        if tail is not None and (limit is not None or raw_offset is not None):
+            die("--tail cannot be combined with --limit or --offset")
+
+        nf = make_node_filter(con, args)
+        has_complex_filter = bool(nf or match)
+        need_body = (not no_body) or bool(match)
+        select_cols = ("log.id, log.node_id, log.logged_at, log.tag, log.body, node.title"
+                       if need_body else
+                       "log.id, log.node_id, log.logged_at, log.tag, node.title")
+
+        if not has_complex_filter:
+            total = con.execute(f"SELECT COUNT(*) {from_sql}", params).fetchone()[0]
+            if tail is not None:
+                if tail == 0 or total == 0:
+                    selected = []
+                else:
+                    selected = con.execute(
+                        f"SELECT {select_cols} {from_sql} ORDER BY log.logged_at DESC, log.id DESC LIMIT ?",
+                        [*params, tail],
+                    ).fetchall()
+                    selected.reverse()
+                effective_offset = max(0, total - len(selected))
                 next_offset = None
+            else:
+                effective_limit = default_limit if limit is None else (None if limit == 0 else limit)
+                if total == 0 or offset >= total:
+                    selected = []
+                    next_offset = None
+                elif effective_limit is not None:
+                    selected = con.execute(
+                        f"SELECT {select_cols} {from_sql} ORDER BY log.logged_at, log.id LIMIT ? OFFSET ?",
+                        [*params, effective_limit, offset],
+                    ).fetchall()
+                    next_offset = (offset + len(selected)) if (offset + len(selected) < total) else None
+                else:
+                    selected = con.execute(
+                        f"SELECT {select_cols} {from_sql} ORDER BY log.logged_at, log.id LIMIT -1 OFFSET ?",
+                        [*params, offset],
+                    ).fetchall()
+                    next_offset = None
+                effective_offset = offset
+        else:
+            rows = con.execute(f"SELECT {select_cols} {from_sql} ORDER BY log.logged_at, log.id", params).fetchall()
+            if nf:
+                rows = [r for r in rows if nf(r["node_id"])]
+            if match:
+                needle = match.casefold()
+                rows = [r for r in rows if needle in (r["body"] or "").casefold()]
+            total = len(rows)
+            if tail is not None:
+                selected = [] if tail == 0 else rows[-tail:]
+                effective_offset = max(0, total - len(selected))
+                next_offset = None
+            else:
+                effective_limit = default_limit if limit is None else (None if limit == 0 else limit)
+                sliced = rows[offset:]
+                if effective_limit is not None:
+                    selected = sliced[:effective_limit]
+                    next_offset = (offset + len(selected)) if (offset + len(selected) < total) else None
+                else:
+                    selected = sliced
+                    next_offset = None
+                effective_offset = offset
+
         compact_items = []
         for r in selected:
             item = {
@@ -1717,7 +1757,7 @@ def cmd_logs(args, con):
             "total": total,
             "shown": len(compact_items),
             "omitted": max(0, total - len(compact_items)),
-            "offset": offset,
+            "offset": effective_offset,
             "next_offset": next_offset,
             "items": compact_items,
         }
@@ -1733,6 +1773,20 @@ def cmd_logs(args, con):
                 out(line)
 
         return TextRenderable(compact_payload, _render_compact)
+
+    grouped = getattr(args, "group", "none") == "day"
+    cols = "log.id, log.node_id, log.logged_at, log.tag, log.body, node.title"
+    if grouped:
+        cols += ", node.status, node.priority"
+    sql = f"SELECT {cols} {from_sql} ORDER BY log.logged_at, log.id"
+    rows = con.execute(sql, params).fetchall()
+    # shared --tag/--para/--status filter: drop logs whose node doesn't match
+    nf = make_node_filter(con, args)
+    if nf:
+        rows = [r for r in rows if nf(r["node_id"])]
+    if match:
+        needle = match.casefold()
+        rows = [r for r in rows if needle in (r["body"] or "").casefold()]
 
     json_data = _logs_json_data(rows)
 
