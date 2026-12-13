@@ -1392,7 +1392,7 @@ Common examples:
 More: `wl help projects` · `wl help ls`.""")
     ov.add_argument("id", type=int, help="project or node id")
     ov.add_argument("--limit", type=int, default=5, metavar="N",
-                    help="max recent descendants to list (default 5, 0 = all)")
+                    help="max entries each for direct active children and recent descendants (default 5, 0 = all)")
     ov.add_argument("--logs", type=int, default=2, metavar="N",
                     help="max own recent logs to preview (default 2, 0 = none)")
 
@@ -1808,6 +1808,12 @@ Before writing a new task/log, run `wl find` to merge into an existing node, not
 
 More: `wl help find` (vs `wl ls --tag` precise filter / `wl ls --recent` by time).""")
     fd.add_argument("query", help="text to search for (matches title/body/log/tag/prop/link)")
+    fd.add_argument("--wildcards", action="store_true",
+                    help="use SQL LIKE wildcards (%% and _) instead of literal substring matching")
+    fd.add_argument("--log-limit", type=int, metavar="N",
+                    help="cap matching log IDs and text previews per node (default all, 0 = all)")
+    fd.add_argument("--log-offset", type=int, default=0, metavar="N",
+                    help="skip N matching logs per node in ID order (default 0)")
     fd.add_argument("--in", dest="in_", help="comma-separated fields to search (default: all)")
     fd.add_argument("--para", choices=["area", "project", "task"],
                     help="filter by responsibility role (the type.para prop)")
@@ -1907,7 +1913,7 @@ More: `wl help logs` (vs `wl day` structured view / `wl show <id>` single-node t
     lg.add_argument("--limit", type=int, metavar="N",
                     help="show only the first N logs (with --compact: default 10, --limit 0 for all)")
     lg.add_argument("--compact", action="store_true",
-                    help="bounded machine/text output (default 10 logs, --limit 0 for all; pairs with --no-body/--tail/--offset; returns total, next_offset & full_cmd)")
+                    help="flat pages only (default 10, --limit 0 for all). Incompatible with --by-task and --group day")
     lg.add_argument("--offset", type=int, default=None, metavar="N",
                     help="with --compact: starting offset for pagination (default 0; cannot combine with --tail)")
 

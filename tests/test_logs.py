@@ -626,3 +626,12 @@ class TestLogsDateWords:
         # "Yesterday" should resolve successfully (no error even with no content)
         assert "✗" not in out2
 
+
+
+def test_compact_rejects_grouping(cli):
+    """A global page must never masquerade as a per-task or daily tail."""
+    for flags in (('--by-task',), ('--group', 'day')):
+        args = ('logs', '--tail', '2', *flags)
+        assert cli(*args)[0] == 0
+        code, _, error = cli(*args, '--compact')
+        assert code and '--compact' in error and flags[0] in error

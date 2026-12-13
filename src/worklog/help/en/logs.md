@@ -32,3 +32,5 @@ matching and omitted from output), paginate forward with `--limit` / `--offset`,
 `--tail N` alone for the latest N entries (cannot combine with `--limit` or `--offset`).
 `logged_at` is local time to the second, the same instant the text view prints. `--log-format full`
 does not clip the title, prints the tag (`note` when the log has none), and keeps newlines in the body.
+
+`--compact` returns a flat page across tasks. Omit it for `--by-task` or `--group day`.
