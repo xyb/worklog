@@ -42,3 +42,35 @@ def test_db_connect_blocks_default_db_from_source_build(monkeypatch):
     monkeypatch.delenv("WORKLOG_DB", raising=False)
     with pytest.raises(SystemExit):
         db.db_connect(_default_prod_db())
+
+
+def test_is_source_checkout_root_handles_worktree_and_installed(tmp_path):
+    # installed layout (no pyproject.toml / no .git)
+    installed = tmp_path / "site-packages"
+    installed.mkdir()
+    assert db._is_source_checkout_root(installed) is False
+
+    # valid linked git worktree (.git file pointing to an existing gitdir)
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / "pyproject.toml").write_text("[project]\nname = 'pyworklog'\n", encoding="utf-8")
+    gitdir = tmp_path / "real-gitdir"
+    gitdir.mkdir()
+    (wt / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    assert db._is_source_checkout_root(wt) is True
+
+    # relative gitdir path
+    rel_wt = tmp_path / "rel-wt"
+    rel_wt.mkdir()
+    (rel_wt / "pyproject.toml").write_text("[project]\nname = 'pyworklog'\n", encoding="utf-8")
+    (rel_wt / ".git").write_text("gitdir: ../real-gitdir\n", encoding="utf-8")
+    assert db._is_source_checkout_root(rel_wt) is True
+
+    # invalid .git file (missing target or non-gitdir content)
+    (wt / ".git").write_text(f"gitdir: {tmp_path / 'missing'}\n", encoding="utf-8")
+    assert db._is_source_checkout_root(wt) is False
+    (wt / ".git").write_text("not a gitdir pointer\n", encoding="utf-8")
+    assert db._is_source_checkout_root(wt) is False
+    (wt / ".git").write_text("", encoding="utf-8")
+    assert db._is_source_checkout_root(wt) is False
+

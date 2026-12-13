@@ -19,16 +19,40 @@ import sqlite3
 from pathlib import Path
 
 
+def _is_source_checkout_root(root: Path) -> bool:
+    if not (root / "pyproject.toml").is_file():
+        return False
+    git_entry = root / ".git"
+    if git_entry.is_dir():
+        return True
+    if not git_entry.is_file():
+        return False
+    try:
+        first_line = git_entry.read_text(encoding="utf-8").splitlines()[0].strip()
+    except (OSError, IndexError, UnicodeDecodeError):
+        return False
+    if not first_line.startswith("gitdir:"):
+        return False
+    raw_dir = first_line[len("gitdir:"):].strip()
+    if not raw_dir:
+        return False
+    git_dir = Path(raw_dir)
+    if not git_dir.is_absolute():
+        git_dir = root / git_dir
+    return git_dir.is_dir()
+
+
 def is_source_checkout() -> bool:
     """True when worklog is imported from its own source tree (an editable / dev checkout), not an
     installed copy — detected by repo markers (`.git` + `pyproject.toml`) at the checkout root two
-    levels above the package (`<root>/src/worklog/db.py` → `<root>`). A pip/uv wheel unpacked into
-    site-packages has no such markers → False; the prod uv-tool build is a *copy* of the source
-    (installed from a local dir), so it also returns False. Used to fail-closed a dev build that
-    would otherwise silently migrate/corrupt the real DB (the recurring 2026-07 incident: an
-    unreleased migration in the working tree auto-applied to the live worklog.db)."""
-    root = Path(__file__).resolve().parents[2]
-    return (root / ".git").is_dir() and (root / "pyproject.toml").is_file()
+    levels above the package (`<root>/src/worklog/db.py` → `<root>`). Supports both normal clones
+    (`.git` directory) and linked git worktrees (`.git` file with a valid `gitdir:` directory).
+    A pip/uv wheel unpacked into site-packages has no such markers → False; the prod uv-tool build
+    is a *copy* of the source (installed from a local dir), so it also returns False. Used to
+    fail-closed a dev build that would otherwise silently migrate/corrupt the real DB (the recurring
+    2026-07 incident: an unreleased migration in the working tree auto-applied to the live
+    worklog.db)."""
+    return _is_source_checkout_root(Path(__file__).resolve().parents[2])
 
 
 def _guard_source_build_default_db(db_path: Path) -> None:
