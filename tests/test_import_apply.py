@@ -996,12 +996,18 @@ class TestWriteValidationParity:
         assert c_dry != 0 and c_real != 0
         assert "empty" in e_dry and "empty" in e_real
 
-        # 2. Invalid update (bad status) rejected in BOTH dry-run and real import
+        # 2. Invalid update (bad status, bad scheduled_date) rejected in BOTH dry-run and real import
         f_upd = tmp_path / "bad_upd.json"
         f_upd.write_text(json.dumps({"update": [{"id": 1, "status": "BOGUS"}]}), encoding="utf-8")
         u_dry, _, _ = cli("import", str(f_upd), "--dry-run")
         u_real, _, _ = cli("import", str(f_upd))
         assert u_dry != 0 and u_real != 0
+
+        f_sched = tmp_path / "bad_sched.json"
+        f_sched.write_text(json.dumps({"update": [{"id": 1, "scheduled_date": "not-a-date"}]}), encoding="utf-8")
+        s_dry, _, _ = cli("import", str(f_sched), "--dry-run")
+        s_real, _, _ = cli("import", str(f_sched))
+        assert s_dry != 0 and s_real != 0
 
         # 3. Empty plain log rejected, but metric-carrier log with empty body is preserved
         f_log_bad = tmp_path / "bad_log.json"

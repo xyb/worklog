@@ -18,14 +18,14 @@ Start with the smallest query that answers the question. Keep IDs and any elisio
 | Confirm node identity, state, parent and rough date (`scheduled_date`) | `wl -q ls --ids 42` |
 | Read a node description or inspect its associations | `wl -q show 42`. This still includes the description, properties and children and can be large. |
 | Discover candidates by intent | `wl -q query "release notes" --limit 5`. Use `find` for keyword matching or if semantic search is unavailable. |
-| Find duplicate-title candidates | `wl -q find "release notes" --in title --root 42 --all` (or `--parent 42` for direct children). Check keyword variants and scope as needed. |
-| See projects and a few open tasks | `wl -q projects --limit 10`; `wl overview 42` for one project's bounded counts (direct / subtree / tag-linked), active children, top recent descendants and own recent logs; `wl -q ls --root 42 --status TODO,DOING,WAIT --sort pri --limit 10`. Use `--parent 42` for direct children only. |
-| See recent activity in a project subtree | `wl -q ls --root 42 --all --sort updated --limit 5`. Order is by last log time, falling back to creation time. `--all` includes completed tasks. |
-| See a day's overview, plan or recap | `wl day yesterday --overview` for bounded full-set counts, check-ins, goal, top open tasks (`--limit 0` for all) and recap preview; `wl -q day yesterday` for the full plan; `wl recap --date yesterday` for read-only full recap. |
-| Locate recent logs without their bodies | `wl logs --id 42 --tail 5 --no-body` (add `--compact` for bounded `-o json/jsonl/toon` with `total` and `next_offset`) |
+| Find duplicate-title candidates | `wl -q find "release notes" --in title --root 42 --all` (or `--parent 42` for direct children). Log hits include `#L<id>` (`matched_log_ids` in JSON). Older `wl` fallback: `wl -q find … --in title --all` or `wl ls --root 42 --all --limit 0`. |
+| See one project's bounded overview | `wl overview 42` (default `--limit 5 --logs 2`; `-o json` for structured counts). Separates direct children, full subtree, and tag-linked workitems, with real node/log IDs. Older `wl` fallback: `wl -q ls --root 42 --all --sort updated --limit 5`. |
+| See projects and a few open tasks | `wl -q projects --limit 10`; `wl -q ls --root 42 --status TODO,DOING,WAIT --sort pri --limit 10`. Use `--parent 42` for direct children only. |
+| See a day's bounded overview, plan or recap | `wl day yesterday --overview` (full planned/unplanned + check-in counts, goal, top open tasks with `--limit N` / `--limit 0`, recap preview). `wl recap --date yesterday` reads the full recap read-only without creating nodes. Older `wl` fallback: `wl -q day yesterday`. |
+| Locate recent logs without their bodies | `wl logs --id 42 --compact --tail 5 --no-body -o json` (or `--limit 10 --offset 0` to paginate forward chronologically by `(logged_at, id)` using `total` and `next_offset`). Text: `wl logs --id 42 --tail 5 --no-body`. |
 | Read the most recent log in full | `wl logs --id 42 --tail 1 --log-format full --no-brief` |
 | Read one known log, including newlines | `wl log show L100` |
-| Verify a write | Use the receipt's node or log ID. Check state with `wl -q ls --ids 42` and stored text with `wl log show L100` when needed. If no log ID was returned, check the node's newest log against the text you wrote. |
+| Verify a write | Use the JSON/text receipt's node ID, log ID, and status change (`add`/`log`/`done` `-o json` return IDs and state directly). When extra confirmation is needed, check `wl -q ls --ids 42` or `wl log show L100`. |
 
 ## Rules
 

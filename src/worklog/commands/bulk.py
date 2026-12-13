@@ -423,6 +423,8 @@ def _import_update(con, spec, dry, counters):
             raise ValueError(f"update #{nid}: {e}")
     if "status" in spec and spec["status"] is not None and spec["status"] not in _STATUSES:
         raise ValueError(f"update #{nid}: invalid status '{spec['status']}'")
+    if "scheduled_date" in spec and spec["scheduled_date"] is not None:
+        spec = {**spec, "scheduled_date": _norm_sched(spec["scheduled_date"])}
     for entry in spec.get("add_logs", []):
         try:
             _validate_log_body(entry)

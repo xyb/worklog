@@ -50,8 +50,7 @@ guard against "I gave id + name and other fields got wiped."
 - ⚠️ Each field op **must be indented** (2 spaces) under its `~ #id` lock line. A flush-left
   `parent 6` is a separate top-level line, not part of the update — the parser will reject it and
   tell you to indent.
-- Illegal values (priority∉ABC, illegal status, parent missing) caught by validator — **bad data
-  never lands**
+- Illegal values (empty or multi-line title, priority∉ABC, illegal status, invalid `scheduled_date`, parent missing or cycle, empty plain log) are caught identically by `--dry-run` and real writes — **bad data never lands**. Empty-body metric-carrier logs are preserved.
 
 ## What one diff can write
 
