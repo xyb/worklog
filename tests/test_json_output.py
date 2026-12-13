@@ -466,6 +466,14 @@ class TestWriteCommandsJson:
         assert len(rows) == 2 and {r["id"] for r in rows} == {1, 2}
         assert all("log_id" not in r for r in rows)
 
+    def test_repeated_node_receipts_follow_insert_order(self, cli):
+        """Even repeated IDs must have one receipt per log, in input order."""
+        cli("add", "sample")
+        rows = _j(cli, "done", "1", "1", "--log", "finished", "--receipt", "-o", "json")
+        logs = _j(cli, "logs", "--id", "1", "-o", "json")
+        assert len(logs) == 2
+        assert [row["log_id"] for row in rows] == [log["id"] for log in logs]
+
     def test_add_done_cancel_explicit_receipt_and_legacy_compat(self, cli):
         """--receipt adds real log_id (JSON) and #L<id> (text) across add/done/cancel;
         without --receipt, legacy --log output bytes and fields remain unchanged."""

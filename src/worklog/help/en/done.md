@@ -16,3 +16,6 @@ Related transitions (see `wl help status`):
 
 DONE nodes are hidden from lists by default — show them with `--all`. Be honest: use `[/]`
 (keep logging) for "mostly done" rather than claiming `[x]`.
+
+`--receipt` adds `log_id` to each node summary in machine output (null without `--log`).
+With `--log "note" --receipt`, text includes `#L<id>`. See `wl help output` for the JSON shape.

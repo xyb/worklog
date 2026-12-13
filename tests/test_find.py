@@ -251,6 +251,24 @@ class TestFindPages:
         for option in ('--log-offset', '--log-limit'):
             assert cli(*args, option, '-1')[0] != 0
 
+    def test_scope_at_variable_limit(self, cli, tmp_db, monkeypatch):
+        """Reserve SQL parameters for the search term even when the scope fills a batch."""
+        import json
+        cli("add", "root")
+        for title in ("one", "two", "three", "four", "five"):
+            cli("add", title, "--parent", "1")
+        connect = tmp_db.db_connect
+
+        def small_connection():
+            con = connect()
+            if hasattr(con, "setlimit"):
+                con.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 4)
+            return con
+
+        monkeypatch.setattr(tmp_db, "db_connect", small_connection)
+        result = cli("find", "%", "--wildcards", "--parent", "1", "--in", "title", "-o", "json")
+        assert [row["id"] for row in json.loads(result[1])] == [2, 3, 4, 5, 6]
+
     def test_scope_sql(self, cli, tmp_db, monkeypatch):
         """Every LIKE probe includes the intersection of both scopes in SQL."""
         cli('add', 'root')

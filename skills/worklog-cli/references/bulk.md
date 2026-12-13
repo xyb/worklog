@@ -13,14 +13,16 @@ echo '{
     {"title":"digestive system","parent_ref":"p","tags":["viz"]}
   ],
   "update": [{"id":14,"status":"DONE","parent":6,"add_tags":["urgent"],"remove_tags":["old"]}]
-}' | wl import -
+}' | wl import - --dry-run
 ```
 
 - **classification = `props` with `type.*` keys**: `{"type.para":"project"}` (or `area`/`task`), `{"type.date":"day"}` (week/month/…), `{"type.habit":"true"}`, `{"type.meetlog":"true"}`; a bare node (no `type.*`) is a plain task
 - `children` nesting (parent id auto-propagates) + `ref`/`parent_ref` (in-batch reference)
 - a log entry may carry `"metrics":[{"tag":"glucose","value":5.4,"unit":"mmol/L"}]`; a node may
   carry node-level `"metrics":[...]` (one carrier log → N datapoints)
-- `--dry-run` to preview first
+- Creation uses `scheduled` and `deadline`; updates use `scheduled_date` and `deadline_date`.
+- `update[].add_logs` accepts the same strings or objects as `add[].logs`. Example: `{"metrics":[{"tag":"checkin"}]}` needs no body. Plain logs need nonblank text.
+- `wl -o json import data.json --dry-run` reports counts and a list of ref names. A real import maps those names to new node IDs.
 
 ## `wl apply <file|->` (wl-diff, same format as `wl` output — lightweight edits for humans/AI)
 
@@ -64,7 +66,7 @@ Update: `~ #id`, then indented ops only. Only declared fields change.
 
 Other lines: `@date <date> <label>` (a `-` label clears it). `~ #L<id>` edits one log (`body` / `retag` / `at`). `- #L<id>` deletes that log. `- #id` soft-deletes the node and its subtree.
 
-The diff is validated first, then applied in one transaction. A clock that is still running is the exception: `wl start` / `wl stop`.
+Both commands execute in a transaction. `--dry-run` checks log times, metrics and the final parent chains, then rolls back. A cycle or missing parent rejects the batch. `wl -o json apply changes.wld --dry-run` returns `operations`; a real apply returns `add`, `update` and `delete` counts. A clock that is still running is the exception: `wl start` / `wl stop`.
 
 ## Typical workflow: AI handling a day's worklog
 

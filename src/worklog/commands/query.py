@@ -374,24 +374,31 @@ def cmd_find(args, con):
     log_hit_ids = {}
     log_totals = {}
 
+    # Leave one bind slot for LIKE. Python before 3.11 lacks Connection.getlimit.
+    variable_limit = con.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) if hasattr(con, "getlimit") else 999
+
+    def batches(ids):
+        size = max(1, variable_limit - 1)
+        for start in range(0, len(ids), size):
+            yield ids[start:start + size]
+
+    scopes = [None] if scope_ids is None else list(batches(sorted(scope_ids)))
+
     def matches(table, column, projection, *, nid=None):
-        # Only internal identifiers and clauses. Bind the scope and pattern separately.
+        # Each node belongs to just one batch, so per-node log order is stable.
         owner = "id" if table == "node" else "node_id"
-        conditions = {}
-        if nid is not None:
-            conditions[owner] = nid
-        elif scope_ids is not None:
-            conditions[owner + "__in"] = scope_ids
-        where, params = _db.clause(**conditions)
-        where.extend([_db.ALIVE, f"{column} LIKE ?{escape}"])
-        params.append(like)
-        sql = f"SELECT {projection} FROM {table} WHERE {' AND '.join(where)}"
-        if table == "log":
-            sql += " ORDER BY id"
-            if nid is not None and paged:
-                sql += " LIMIT ? OFFSET ?"
-                params.extend([args.log_limit or -1, args.log_offset])
-        return con.execute(sql, params)
+        for scope in scopes if nid is None else [[nid]]:
+            conditions = {} if scope is None else {owner + "__in": scope}
+            where, params = _db.clause(**conditions)
+            where.extend([_db.ALIVE, f"{column} LIKE ?{escape}"])
+            params.append(like)
+            sql = f"SELECT {projection} FROM {table} WHERE {' AND '.join(where)}"
+            if table == "log":
+                sql += " ORDER BY id"
+                if nid is not None and paged:
+                    sql += " LIMIT ? OFFSET ?"
+                    params.extend([args.log_limit or -1, args.log_offset])
+            yield from con.execute(sql, params)
 
     for field, table, column in (("title", "node", "title"), ("body", "node", "body"),
                                  ("tag", "tag", "tag"), ("link", "link", "vault_doc"),
@@ -418,7 +425,8 @@ def cmd_find(args, con):
 
     inc_cancel = getattr(args, "show_canceled", False)
     rows = []
-    for n in Node.gets(con, list(hits)):
+    candidates = (node for batch in batches(list(hits)) for node in Node.gets(con, batch))
+    for n in candidates:
         if not n:
             continue  # a hit on a live spoke row whose node is soft-deleted (or missing) — skip
         if para and node_props(con, n["id"]).get(_nt.K_PARA) != para:   # exact type.para role

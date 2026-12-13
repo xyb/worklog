@@ -265,7 +265,7 @@ def _args_node_add(p):
                    help="attach a structured datapoint (repeatable); reuses the --log carrier or makes one: "
                         "--metric 'glucose 5.4 mmol/L' / --metric checkin")
     p.add_argument("--receipt", action="store_true",
-                   help="include structured write receipt (adds log_id in machine output and #L<id> in text)")
+                   help="include log_id in machine output (null without --log); show #L<id> for --log in text")
     return p
 
 
@@ -814,7 +814,7 @@ Inverse of wl reopen (undo DONE back to TODO).""")
     d.add_argument("--log", "-m", help="add a log (result / output / numbers) right before closing")
     d.add_argument("--at", help="closed_at + log use this timestamp (HH:MM / YYYY-MM-DD [HH:MM[:SS]])")
     d.add_argument("--receipt", action="store_true",
-                   help="include structured write receipt (adds log_id in machine output and #L<id> in text)")
+                   help="include log_id in machine output (null without --log); show #L<id> for --log in text")
 
     df = add_cmd(sub, "defer", cmd_defer,
         parents=[output_parent],
@@ -928,7 +928,7 @@ Difference from wl wait: wait = paused (still planning to do); cancel = not doin
     cx.add_argument("--log", "-m", help="add a log explaining why you're canceling")
     cx.add_argument("--at", help="use this timestamp for closed_at + log")
     cx.add_argument("--receipt", action="store_true",
-                    help="include structured write receipt (adds log_id in machine output and #L<id> in text)")
+                    help="include log_id in machine output (null without --log); show #L<id> for --log in text")
 
     # link entity group: add / ls / rm with a default verb of `add`, so the
     # legacy `wl link 42 doc` still works (the parser expands it to `wl link add 42 doc`).
@@ -1777,28 +1777,28 @@ Args you type after the alias are appended (`wl w 2026-06-08` → `wl day -t wor
         epilog="""\
 Common examples:
   wl import data.json             # load a {"add":[...],"update":[...]} document
-  wl import data.json --dry-run   # preview without writing
+  wl import data.json --dry-run   # validate the batch and roll it back
   wl import - < data.json         # from stdin
 
 The main AI/scripted path for loading many nodes at once (vs `wl apply`'s lightweight diff).
 
 More: `wl help import` (the full JSON shape).""")
     im.add_argument("file", help="JSON file path, or - for stdin")
-    im.add_argument("--dry-run", action="store_true", help="preview without writing")
+    im.add_argument("--dry-run", action="store_true", help="validate the batch and roll it back")
 
     ap = add_cmd(sub, "apply", cmd_apply,
         help="apply wl-diff lightweight bulk changes (+add/~update/-delete/ anchor; same format as wl output)",
         epilog="""\
 Common examples:
   wl apply diff.txt              # apply a wl-diff (+add / ~update / -delete; mirrors wl output)
-  wl apply diff.txt --dry-run    # validate + preview without writing
+  wl apply diff.txt --dry-run    # validate the batch and roll it back
   wl apply - < diff.txt          # from stdin
 
 Lightweight hand/AI edits (vs `wl import`'s rich JSON document).
 
 More: `wl help apply` (the full wl-diff format).""")
     ap.add_argument("file", help="wl-diff file path, or - for stdin")
-    ap.add_argument("--dry-run", action="store_true", help="validate + preview without writing")
+    ap.add_argument("--dry-run", action="store_true", help="validate the batch and roll it back")
 
     fd = add_cmd(sub, "find", cmd_find,
         parents=[output_parent],

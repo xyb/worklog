@@ -250,9 +250,9 @@ dev ai sync strategy reflection reading family health morning_check slack_scan
 - **分类 = `props` 里的 `type.*` 键**：`{"type.para":"project"}`（或 `area`/`task`）、`{"type.date":"day"}`（week/month/…）、`{"type.habit":"true"}`、`{"type.meetlog":"true"}`；无 `type.*` 的裸节点就是普通 task。`type.date` 会按 title 自动补全 `date.period`/区间
 - **父子两种表达并存**：`children` 嵌套（父 id 自动传子，灌时间分层天然用）+ `ref`/`parent_ref`（同批次临时引用，扁平交叉用）。`ref` 必须先定义后引用
 - **status=DONE 自动写 closed_at**（add 跟 update 都是）
-- **update 可改字段**：`status`/`priority`/`title`/`scheduled_at`/`deadline_at`/`body`/`parent`(move, 校验存在) + `add_tags`/`remove_tags`/`add_logs`/`add_links`。⚠️ 没列在白名单的 key 被静默忽略——`parent` 曾漏在白名单导致 move 静默失败（2026-05-29 修），加字段务必同步白名单
+- 更新字段包括 `status`、`priority`、`title`、`scheduled_date`、`deadline_date`、`body`、`parent`、`add_tags`、`remove_tags`、`add_logs` 和 `add_links`。`add_logs` 和新建时的 `logs` 均可携带指标。程序会忽略未知字段。
 - **单事务**：任一节点失败（缺 title / parent_ref 未定义 / update 目标不存在）→ 全部 rollback，不留半截
-- **`--dry-run`**：只解析报数 + 列 ref，不写库
+- `--dry-run` 执行批次后回滚，返回计数和引用名称，不分配持久编号。
 - **AI 用法**：把 worklog / 一天数据解析成此 JSON，`echo '...' | wl import -` 或 `wl import day.json`
 - T-4 markdown 导入器 = parse worklog markdown → 生成此 JSON → import
 
@@ -322,7 +322,7 @@ marker → status：`[ ]`TODO `[x]`DONE `[/]`DOING `[>]`LATER `[?]`WAIT `[-]`CAN
 
 ### 18.3 共同约定
 
-- **两阶段**：先全部校验有错即停**不写**——`~`/`-`/锚 的 #id 必须存在；`+` 不带 #id；字段操作非法值拦截（priority∉ABC / status 非法 / parent 不存在 / 未知字段名 / title 清空）；`--dry-run` 校验 + 列 plan 后停
+- 校验引用和字段，执行计划，再按最终树形结构检查变动的父链。`--dry-run` 回滚并返回操作计划。
 - **单事务**：执行期任一失败全 rollback
 - **注释**：`#` 后跟空格或非数字（`# 说明`）；`#<数字>` 是节点 id 不算注释
 - **跟 import(JSON) 分工**：apply 给人/AI 轻量编辑（改状态、加任务、精确字段操作），import 给程序复杂批量（深嵌套、props）

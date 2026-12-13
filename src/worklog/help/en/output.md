@@ -59,13 +59,13 @@ Common uses:
   wl sched ls -o json                # {node_id, rows:[{on_date,recurrence}]}
   wl changes --month 2026-06 -o json # per-project change lists
 
-Write commands (`add`, `done`, `start`, `defer`, `wait`, …) also accept `-o json` and return
-the affected node(s) as a summary array instead of printing confirmation text — useful when
-a script needs the id or status right after a mutation.
+`add` returns one node object. `done` and `cancel` return an array even for one node.
+`--receipt` adds `log_id` to each summary (null without `--log`). Without `--receipt`,
+that field is absent. A standalone `log` returns a log object, not a node summary.
 
-  wl -o json add "ship it"           # returns [{id,title,status,…}]
-  wl done 42 -o json                 # returns [{id,title,status,…}]
-  wl start 42 -o json                # returns [{id,title,status,start_at,…}]
+  wl add "ship it" --log "ready" --receipt -o json  # {id, status, log_id, …}
+  wl done 42 --log "sent" --receipt -o json         # [{id, status, log_id, …}]
+  wl log 42 "progress" -o json                      # {id, node_id, status_changed, …}
 
 JSON output goes to stdout; progress/warning lines (if any) still go to stderr. Pipe freely:
 

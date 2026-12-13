@@ -7,7 +7,7 @@ see_also: apply, add, log
 an AI (or a script) populates a day's worklog without dozens of `wl add` calls.
 
   wl import day.json              # load
-  wl import day.json --dry-run    # preview without writing
+  wl import day.json --dry-run    # validate and roll back
   wl import - < day.json          # from stdin
 
 Shape: `{"add": [ {ref, title, priority, tags, props:{…}, children:[…], logs:[…]}, … ],
@@ -19,3 +19,8 @@ lands on that date, not today. The whole import is one transaction — any error
 (so a bad `parent_ref` writes nothing).
 
 For lighter, line-oriented edits that mirror wl's own output, see `wl help apply`.
+
+Use `scheduled` and `deadline` on creation, `scheduled_date` and `deadline_date` on update.
+`add[].logs` and `update[].add_logs` accept strings or objects with `body`, `date`, `time`
+and `metrics`. A metric carrier may omit `body`. `--dry-run` validates the batch, including
+log times, metrics and the final parent chains, then rolls back.

@@ -30,6 +30,5 @@ wl prints, so you can edit a listing and feed it back.
   wl apply changes.wld            # apply  ·  --dry-run to preview
   wl apply - < changes.wld        # from stdin
 
-Validated as a whole first (bad refs / cycles / unknown fields stop everything before any
-write), then applied in one transaction. Use `apply` for quick hand-or-AI edits; use
-`wl import` for loading a whole structured day from JSON.
+`--dry-run` executes the plan and rolls it back. Parent moves are checked against the
+final tree. A cycle or missing parent rejects the batch. See `wl help bulk`.

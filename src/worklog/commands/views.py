@@ -583,7 +583,7 @@ def _collect_day_overview_items(con, target, inc_cancel):
 
 
 def _day_overview_checkins(con, target, nids):
-    """Batched recurring + checkin classification for `nids` on `target` (2 SQL queries total)."""
+    """Batched recurring + checkin classification for `nids` on `target` (up to three queries)."""
     if not nids:
         return set(), set()
     nid_list = sorted(nids)
@@ -599,8 +599,8 @@ def _day_overview_checkins(con, target, nids):
     # habits are also recurring items even if scheduled with a one-off date
     for r in con.execute(
         f"SELECT node_id FROM prop WHERE node_id IN ({placeholders}) "
-        f"AND key = 'type.habit' AND value = 'true' AND {_db.ALIVE}",
-        nid_list,
+        f"AND key = ? AND {_db.ALIVE}",
+        [*nid_list, _nt.K_HABIT],
     ):
         recurring_ids.add(r["node_id"])
     if not recurring_ids:

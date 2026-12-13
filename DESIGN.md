@@ -386,9 +386,9 @@ Conventions:
 - **Classification = `props` with `type.*` keys**: `{"type.para":"project"}` (or `area`/`task`), `{"type.date":"day"}` (week/month/…), `{"type.habit":"true"}`, `{"type.meetlog":"true"}`; a bare node (no `type.*`) is a plain task. A `type.date` prop auto-completes its `date.period`/span from the title.
 - **Two parent-child notations coexist**: `children` nesting (parent id auto-propagates to children — natural for time-hierarchy loads) + `ref`/`parent_ref` (in-batch temporary references — flat cross-section loads). `ref` must be defined before use.
 - **`status=DONE` auto-writes `closed_at`** (in both add and update)
-- **Update-able fields**: `status` / `priority` / `title` / `scheduled_at` / `deadline_at` / `body` / `parent` (move, validates existence) + `add_tags` / `remove_tags` / `add_logs` / `add_links`. ⚠️ Keys not in the whitelist are silently ignored — `parent` was once missing from the whitelist and caused moves to silently fail (later fixed); when adding fields, sync the whitelist.
+- Updates accept `status`, `priority`, `title`, `scheduled_date`, `deadline_date`, `body`, `parent`, `add_tags`, `remove_tags`, `add_logs` and `add_links`. `add_logs` accepts metrics like `logs` on creation. Unknown keys are ignored.
 - **Single transaction**: any node failure (missing title / undefined `parent_ref` / nonexistent update target) → full rollback, no partial state
-- **`--dry-run`**: parse + summarize + list refs, write nothing
+- `--dry-run` executes and rolls back the batch, returning counts and ref names instead of assigned IDs.
 - **AI usage**: parse a worklog / one day's data into this JSON, `echo '...' | wl import -` or `wl import day.json`
 - A future markdown importer = parse worklog markdown → produce this JSON → import
 
@@ -458,7 +458,7 @@ Conventions:
 
 ### 18.3 Shared conventions
 
-- **Two phases**: validate everything first, abort on any error (write nothing) — `~` / `-` / anchor `#id` must exist; `+` has no `#id`; field op values are validated (priority∉ABC / illegal status / missing parent / unknown field name / empty title); `--dry-run` validates + lists plan then stops
+- Validate references and fields, execute the plan and check changed parent chains in the final tree. `--dry-run` rolls back and returns the plan.
 - **Single transaction**: any failure during execution rolls back everything
 - **Comments**: `#` followed by space or non-digit (`# explanation`); `#<digit>` is a node id and not a comment
 - **Division of labor with `import` (JSON)**: `apply` for human/AI lightweight edits (state changes, add tasks, precise field ops); `import` for programmatic complex bulk loads (deep nesting, props)

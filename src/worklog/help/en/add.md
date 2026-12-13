@@ -29,3 +29,6 @@ Key options (full list: `wl add -h`):
 
 Related: `wl log <id>` adds to an existing node (doesn't create one); `wl tick <id>`
 is a one-key check-in for a habit. See `wl help planning` to schedule the work.
+
+`--receipt` adds `log_id` to each node summary in machine output (null without `--log`).
+With `--log "note" --receipt`, text includes `#L<id>`. See `wl help output` for the JSON shape.

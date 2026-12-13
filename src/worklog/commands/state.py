@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import sys
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -339,7 +340,6 @@ def cmd_add(args, con):
     from .query import _node_summary_view
     result = _node_summary_view(con, Node.get(con, node_id))
     if getattr(args, "receipt", False):
-        from dataclasses import asdict
         result = {**asdict(result), "log_id": created_log_id}
     st = (" " + _c(f"[{status}]", _STATUS_STYLE.get(status, "todo"))) if status else ""
     # echo the node's DERIVED type (post --prop) so a `--prop type.habit` add reports "habit", not "task"
@@ -1608,15 +1608,14 @@ def _bulk_status_change(con, args, new_status, *, close=False, reopen=False, msg
         _close_open_clocks(con, ids, at=at_ts)
 
     # --log: insert log first (use at_ts; default to NOW if no at)
-    log_ids = {}
+    # One receipt per input position, even when a node occurs twice.
+    log_ids = [None] * len(ids)
     if log_body:
-        for nid in ids:
+        for index, nid in enumerate(ids):
             if at_ts:
-                # at_ts is already UTC — insert directly (avoid _insert_log re-localizing)
-                lid = Log.insert(con, {"node_id": nid, "logged_at": at_ts, "body": log_body})
+                log_ids[index] = Log.insert(con, {"node_id": nid, "logged_at": at_ts, "body": log_body})
             else:
-                lid = _insert_log(con, nid, log_body)
-            log_ids[nid] = lid
+                log_ids[index] = _insert_log(con, nid, log_body)
 
     changes = {"status": new_status}
     if close:
@@ -1630,24 +1629,18 @@ def _bulk_status_change(con, args, new_status, *, close=False, reopen=False, msg
     note = f" @{_tu.utc_to_local(at_ts)[11:16]}" if at_ts else ""
     receipt = bool(getattr(args, "receipt", False))
     from .query import _node_summary_view
-    from dataclasses import asdict
     result = []
-    for n in Node.gets(con, ids):
-        if not n:
-            continue
-        summary = _node_summary_view(con, n)
-        if receipt:
-            result.append({**asdict(summary), "log_id": log_ids.get(n["id"])})
-        else:
-            result.append(summary)
+    for node, log_id in zip(Node.gets(con, ids), log_ids):
+        if node:
+            summary = _node_summary_view(con, node)
+            result.append({**asdict(summary), "log_id": log_id} if receipt else summary)
 
     def _render():
-        for nid in ids:
-            if nid in log_ids:
-                lhint = f" + log #L{log_ids[nid]}" if receipt else " + log"
-            else:
-                lhint = ""
-            out(f"✓ #{nid} {label}{note}{lhint}")
+        for nid, log_id in zip(ids, log_ids):
+            log_hint = " + log" if log_id is not None else ""
+            if receipt and log_id is not None:
+                log_hint += f" #L{log_id}"
+            out(f"✓ #{nid} {label}{note}{log_hint}")
 
     return TextRenderable(result, _render)
 

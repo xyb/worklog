@@ -26,7 +26,7 @@ Start with the smallest query that answers the question. Keep IDs and any elisio
 | Locate recent logs | `wl logs --id 42 --compact --tail 5 --no-body -o json`. For forward pages omit `--tail` and pass `next_offset` as `--offset`. For `--by-task` or `--group day` omit `--compact`. |
 | Read the most recent log in full | `wl logs --id 42 --tail 1 --log-format full --no-brief` |
 | Read one known log, including newlines | `wl log show L100` |
-| Verify a write | Use the JSON/text receipt's node ID, log ID, and status change (`add`/`log`/`done` `-o json` return IDs and state directly). When extra confirmation is needed, check `wl -q ls --ids 42` or `wl log show L100`. |
+| Verify a write | `add`, `done`, `cancel`: request `--receipt -o json` for `log_id` (null without `--log`). `add` returns one object, the others an array. For `log -o json`, read `id`, `node_id` and `status_changed` directly. |
 
 ## Rules
 

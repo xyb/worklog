@@ -608,10 +608,11 @@ class TestDayOverview:
         assert overview_queries < full_queries
         assert len(overview.encode()) * 2 < len(full.encode())
 
-    def test_overview_checked_in_goal_is_open_but_not_actionable(self, cli):
+    @pytest.mark.parametrize("habit, schedule", [("true", ["--recur", "daily"]), ("exercise", ["today"])])
+    def test_overview_checked_in_goal_is_open_but_not_actionable(self, cli, habit, schedule):
         import json
-        cli("add", "Daily walk", "--prop", "type.habit=true")
-        cli("sched", "1", "--recur", "daily")
+        cli("add", "Daily walk", "--prop", f"type.habit={habit}")
+        cli("sched", "1", *schedule)
         cli("goal", "Move", "1")
         cli("tick", "1")
         data = json.loads(cli("-o", "json", "day", "--overview")[1])

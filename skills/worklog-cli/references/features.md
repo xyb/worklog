@@ -203,6 +203,8 @@ Check `wl -h` for commands and `wl <cmd> -h` for flags. If unavailable, use `wl 
 
 ### Input validation
 
-All empty-string inputs (title / body / vault_doc / prop key / find query) are rejected
-uniformly; illegal field names (`--in bogus` / `--para bogus`) and illegal times (`--time 25:99`)
-are rejected too — bad data never lands.
+Titles must be nonblank and single-line. Plain logs require text. A log carrying metrics can omit its body. Use `--dry-run` before a batch (`bulk.md`).
+
+### Write receipts
+
+`wl add "Draft" --log "Started" --receipt -o json` returns one node object. `done` and `cancel` return arrays. `--receipt` adds `log_id` (null without `--log`). For `wl log 42 "Progress" -o json`, `id` is the log ID. Check `wl add -h`, `wl done -h` or `wl cancel -h` before writing on older builds. If `--receipt` is unavailable, verify the actual body and node with `wl log show L100`. Never retry a successful write to get a receipt.

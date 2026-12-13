@@ -11,6 +11,6 @@ edit a worklog without dozens of single commands:
   • `wl apply <file>`        a line-oriented **wl-diff** (`+ add` / `~ update` / `- delete`)
     that mirrors wl's own output. Best for quick edits to existing nodes.
 
-Both take `--dry-run` (preview) and are atomic: validate everything first (bad refs, cycles,
-unknown fields), then one transaction — a single error writes nothing. Details:
-`wl help import` / `wl help apply`.
+Both run in a transaction. `--dry-run` executes the batch, checks changed parent chains
+against the final tree and rolls back. Any error rolls back the batch in either mode.
+See `wl help import` and `wl help apply`.
