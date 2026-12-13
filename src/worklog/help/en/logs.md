@@ -27,7 +27,8 @@ day of each log, not the stored UTC date.
 JSON array, ignoring the text grouping/tail flags — for scripts and `jq`. Add `--compact` for
 bounded machine/text output: defaults to 10 logs (`--limit 0` for all), returns `total`, `shown`,
 `omitted`, `offset`, `next_offset`, and per-item `full_cmd` (`wl log show L<id>`). Pair with
-`--no-body` first to skip reading bodies, paginate forward with `--limit` / `--offset`, or use
+`--no-body` first to skip reading bodies (when combined with `--match`, bodies are still read for
+matching and omitted from output), paginate forward with `--limit` / `--offset`, or use
 `--tail N` alone for the latest N entries (cannot combine with `--limit` or `--offset`).
 `logged_at` is local time to the second, the same instant the text view prints. `--log-format full`
 does not clip the title, prints the tag (`note` when the log has none), and keeps newlines in the body.
