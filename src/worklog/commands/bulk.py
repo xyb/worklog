@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -20,8 +21,11 @@ from ..helpers import (
     _is_brief,
     _log_full,
     _norm_sched,
-    _validate_title,
+    _validate_deadline,
     _validate_log_body,
+    _validate_priority,
+    _validate_status,
+    _validate_title,
     _parse_duration_mins,
     _resolve_at_ts,
     _resolve_log_at,
@@ -57,6 +61,7 @@ from ..queries import (
 )
 from ..graph import (
     _collect_descendants,
+    check_parent_cycles,
     soft_delete_log,
     soft_delete_node,
 )
@@ -113,6 +118,41 @@ def _render_apply(result):
         ))
 
 
+@contextlib.contextmanager
+def _bulk_savepoint(con, name, *, dry_run=False):
+    """Run a bulk batch inside a SQLite savepoint so dry-run and real execution share the exact
+    same transaction and in-transaction validations. Rolls back on dry_run or any error; releases
+    and commits on real success."""
+    had_tx = con.in_transaction
+    con.execute(f"SAVEPOINT {name}")
+    try:
+        yield
+    except BaseException:
+        con.execute(f"ROLLBACK TO SAVEPOINT {name}")
+        con.execute(f"RELEASE SAVEPOINT {name}")
+        if not had_tx:
+            con.rollback()
+        raise
+    if dry_run:
+        con.execute(f"ROLLBACK TO SAVEPOINT {name}")
+        con.execute(f"RELEASE SAVEPOINT {name}")
+        if not had_tx:
+            con.rollback()
+    else:
+        con.execute(f"RELEASE SAVEPOINT {name}")
+        con.commit()
+
+
+def _insert_log_with_metrics(con, nid, entry):
+    """Insert one log entry (string or dict) and any attached structured metrics."""
+    log_id = _insert_log(con, nid, entry)
+    if isinstance(entry, dict) and entry.get("metrics"):
+        log_at = Log.get(con, log_id).logged_at
+        for mspec in entry["metrics"]:
+            import_metric(con, log_id, nid, mspec, default_at=log_at)
+    return log_id
+
+
 @output_format
 def cmd_import(args, con):
     """Batch add/update: JSON {add:[...], update:[...]}; single transaction; supports nested children + ref/parent_ref."""
@@ -128,21 +168,22 @@ def cmd_import(args, con):
 
     ref_map = {}
     counters = {"add": 0, "update": 0}
+    parent_touched = set()
     dry = args.dry_run
     try:
-        for spec in data.get("add", []):
-            _import_node(con, spec, None, ref_map, dry, counters)
-        for spec in data.get("update", []):
-            _import_update(con, spec, dry, counters)
+        with _bulk_savepoint(con, "wl_import", dry_run=dry):
+            for spec in data.get("add", []):
+                _import_node(con, spec, None, ref_map, counters, parent_touched)
+            for spec in data.get("update", []):
+                _import_update(con, spec, counters, parent_touched)
+            check_parent_cycles(con, parent_touched)
     except (ValueError, KeyError) as e:
-        con.rollback()
         die(f"import failed (rolled back): {e}")
 
     if dry:
         result = {"dry_run": True, "add": counters["add"], "update": counters["update"],
                   "refs": list(ref_map.keys())}
         return TextRenderable(result, cmd_name="import")
-    con.commit()
     result = {"add": counters["add"], "update": counters["update"],
               "refs": {k: v for k, v in ref_map.items()}}
     return TextRenderable(result, cmd_name="import")
@@ -195,18 +236,6 @@ def _apply_validate(con, ops):
                 errors.append(f"line {ln}: ~ #{o['id']} has no field operations")
             for floln, (action, field, value) in o["fieldops"]:
                 _validate_fieldop(con, floln, action, field, value, errors)
-                # cycle guard: a parent set must not point at the node itself or a
-                # descendant (FK is off → not DB-rejected; parity with cmd_node_reparent)
-                if (field == "parent" and action == "set" and value.isdigit()
-                        and _node_exists(con, o["id"])):
-                    p = int(value)
-                    if p == o["id"]:
-                        errors.append(f"line {floln}: #{o['id']} cannot be its own parent")
-                    elif _node_exists(con, p) and p in _collect_descendants(
-                            con, o["id"], include_deleted=True):
-                        errors.append(
-                            f"line {floln}: parent #{p} is a descendant of #{o['id']} "
-                            "— would make a cycle")
         else:
             f = o["fields"]
             has_id = "id" in f
@@ -248,63 +277,64 @@ def _apply_plan(ops):
 
 
 def _apply_execute(con, ops):
-    """Execute every op in the caller's open transaction (caller commits on success); roll back
-    and exit on any error. Returns counts {add, update, delete}."""
+    """Execute every op in the caller's active transaction/savepoint and verify graph invariants
+    (parent cycles / deleted parents) at the end of the batch. Returns counts {add, update, delete}."""
     stack = {}
     counts = {"add": 0, "update": 0, "delete": 0}
-    try:
-        for o in ops:
-            pfx = o["op"]
-            if pfx == "@date":
-                # date labels live in `date_meta`, keyed by date, not hung off a node
-                d = _resolve_concrete_date(o["date"])
-                if o["label"] in ("", "-"):
-                    counts["delete"] += DateMeta.delete(con, date=d)
-                else:
-                    DateMeta.upsert(con, {"date": d, "label": o["label"]})
-                    counts["update"] += 1
-                continue
-            if pfx == "~":
-                _exec_update(con, o)
+    parent_touched = set()
+    for o in ops:
+        pfx = o["op"]
+        if pfx == "@date":
+            # date labels live in `date_meta`, keyed by date, not hung off a node
+            d = _resolve_concrete_date(o["date"])
+            if o["label"] in ("", "-"):
+                counts["delete"] += DateMeta.delete(con, date=d)
+            else:
+                DateMeta.upsert(con, {"date": d, "label": o["label"]})
                 counts["update"] += 1
-                continue
-            f, depth = o["fields"], o["depth"]
-            if pfx == " ":
-                stack[depth] = f["id"]
-                continue
-            if pfx == "-" and o.get("target") == "log":
-                soft_delete_log(con, o["id"])   # + its metrics (spoke cascade)
-                counts["delete"] += 1
-                continue
-            if pfx == "-":
-                # recursive subtree soft-delete: tombstone the node + each
-                # descendant (and, via soft_delete_node, their spoke rows) — reversible,
-                # no cascade needed (FK is off). _collect_descendants returns live nodes.
-                ids = [f["id"]] + _collect_descendants(con, f["id"], include_deleted=True)
-                for did in ids:
-                    soft_delete_node(con, did)
-                counts["delete"] += len(ids)
-                continue
-            # pfx == "+": add new node
-            parent_id = stack.get(depth - 1) if depth > 0 else None
-            status = _MARKER_STATUS.get(f.get("marker", " "), "TODO")
-            now = _tu.utc_now()
-            nid = create_node(
-                con, title=f["title"], parent_id=parent_id, status=status,
-                priority=f.get("priority"), created_at=now,
-                closed_at=now if status == "DONE" else None,
-            )
-            # classification is carried by @prop type.* sub-lines (applied below), not a token
-            for t in f.get("tags", []):
-                Tag.upsert(con, {"node_id": nid, "tag": t})
-            for directive, val in o["subs"]:
-                _apply_sub(con, nid, directive, val)
+            continue
+        if pfx == "~":
+            if _exec_update(con, o):
+                parent_touched.add(o["id"])
+            counts["update"] += 1
+            continue
+        f, depth = o["fields"], o["depth"]
+        if pfx == " ":
+            stack[depth] = f["id"]
+            continue
+        if pfx == "-" and o.get("target") == "log":
+            soft_delete_log(con, o["id"])   # + its metrics (spoke cascade)
+            counts["delete"] += 1
+            continue
+        if pfx == "-":
+            # recursive subtree soft-delete: tombstone the node + each
+            # descendant (and, via soft_delete_node, their spoke rows) — reversible,
+            # no cascade needed (FK is off). _collect_descendants returns live nodes.
+            ids = [f["id"]] + _collect_descendants(con, f["id"], include_deleted=True)
+            for did in ids:
+                soft_delete_node(con, did)
+            counts["delete"] += len(ids)
+            continue
+        # pfx == "+": add new node
+        parent_id = stack.get(depth - 1) if depth > 0 else None
+        status = _MARKER_STATUS.get(f.get("marker", " "), "TODO")
+        now = _tu.utc_now()
+        nid = create_node(
+            con, title=f["title"], parent_id=parent_id, status=status,
+            priority=f.get("priority"), created_at=now,
+            closed_at=now if status == "DONE" else None,
+        )
+        if parent_id is not None:
+            parent_touched.add(nid)
+        # classification is carried by @prop type.* sub-lines (applied below), not a token
+        for t in f.get("tags", []):
+            Tag.upsert(con, {"node_id": nid, "tag": t})
+        for directive, val in o["subs"]:
+            _apply_sub(con, nid, directive, val)
 
-            counts["add"] += 1
-            stack[depth] = nid
-    except Exception as e:
-        con.rollback()
-        die(f"apply failed (rolled back): {e}")
+        counts["add"] += 1
+        stack[depth] = nid
+    check_parent_cycles(con, parent_touched)
     return counts
 
 
@@ -320,28 +350,31 @@ def cmd_apply(args, con):
     if errors:
         die("validation failed (not written):\n  " + "\n  ".join(errors))
     plan = _apply_plan(ops)
+    try:
+        with _bulk_savepoint(con, "wl_apply", dry_run=args.dry_run):
+            counts = _apply_execute(con, ops)
+    except Exception as e:
+        die(f"apply failed (rolled back): {e}")
     if args.dry_run:
         result = {"dry_run": True, "operations": plan}
         return TextRenderable(result, cmd_name="apply")
-    counts = _apply_execute(con, ops)
-    con.commit()
     result = {"add": counts["add"], "update": counts["update"], "delete": counts["delete"]}
     return TextRenderable(result, cmd_name="apply")
 
-def _import_node(con, spec, parent_id, ref_map, dry, counters):
-    """Recursively insert a node (with tags/props/links/logs/children). Returns new id (placeholder None in dry mode)."""
+def _import_node(con, spec, parent_id, ref_map, counters, parent_touched):
+    """Recursively insert a node (with tags/props/links/logs/children) inside the active savepoint."""
     try:
         title = _validate_title(spec.get("title"))
     except ValueError as e:
         raise ValueError(f"node invalid title: {e} ({spec})")
     # classification comes from the real type.* props; default a work item (task / habit) to TODO,
     # derived from those props — a date/area/project/meetlog doesn't.
-    status = spec.get("status")
-    if status is not None and status not in _STATUSES:
-        raise ValueError(f"node '{title}': invalid status '{status}'")
+    status = _validate_status(spec.get("status"))
     if not status and node_type_from_props(spec.get("props") or {}) in ("task", "habit"):
         status = "TODO"
-    sched = _norm_sched(spec.get("scheduled"))  # normalize + validate (raises in dry-run)
+    priority = _validate_priority(spec.get("priority"))
+    sched = _norm_sched(spec.get("scheduled"))
+    deadline = _validate_deadline(spec.get("deadline"))
     for entry in spec.get("logs", []):
         _validate_log_body(entry)
     # parent: explicit parent_id > parent_ref (same batch) > recursively-passed parent_id
@@ -350,48 +383,43 @@ def _import_node(con, spec, parent_id, ref_map, dry, counters):
         if spec["parent_ref"] not in ref_map:
             raise ValueError(f"parent_ref '{spec['parent_ref']}' undefined (must appear before reference)")
         pid = ref_map[spec["parent_ref"]]
-    if dry:
-        nid = f"<ref:{spec.get('ref', '?')}>"
-        counters["add"] += 1
-    else:
-        now = _tu.utc_now()
-        nid = create_node(
-            con, title=title, parent_id=pid, status=status,
-            priority=spec.get("priority"), scheduled_date=sched,
-            deadline_date=spec.get("deadline"), body=spec.get("body"),
-            created_at=now, closed_at=now if status == "DONE" else None,
-        )
-        counters["add"] += 1
-        for t in spec.get("tags", []):
-            Tag.upsert(con, {"node_id": nid, "tag": t})
-        sub_keys = set()
-        for k, v in (spec.get("props") or {}).items():
-            _upsert_prop(con, nid, k, str(v))
-            sub_keys.add(k)
-        if sub_keys & DATE_SYNC_KEYS:
-            # a type.date/date.period prop sets the level but not the derived span — complete it so
-            # an imported time node gets its date.period/start/end (findable by date queries).
-            sync_time_node_dates(con, nid)
-        for d in spec.get("links", []):
-            _upsert_link(con, nid, d)
-        for entry in spec.get("logs", []):
-            log_id = _insert_log(con, nid, entry)
-            # a log entry may carry structured datapoints: {"body":..., "metrics":[{tag,value,unit}]}
-            if isinstance(entry, dict) and entry.get("metrics"):
-                log_at = Log.get(con, log_id).logged_at
-                for mspec in entry["metrics"]:
-                    import_metric(con, log_id, nid, mspec, default_at=log_at)
-        # node-level metrics → a dedicated carrier log (1 carrier → N datapoints, e.g. a CGM import)
-        if spec.get("metrics"):
-            counters["metric"] = counters.get("metric", 0) + _add_node_metrics(con, nid, spec["metrics"])
+    if pid is not None and not _node_exists(con, pid):
+        raise ValueError(f"node '{title}': parent #{pid} does not exist")
+    now = _tu.utc_now()
+    nid = create_node(
+        con, title=title, parent_id=pid, status=status,
+        priority=priority, scheduled_date=sched,
+        deadline_date=deadline, body=spec.get("body"),
+        created_at=now, closed_at=now if status == "DONE" else None,
+    )
+    if pid is not None:
+        parent_touched.add(nid)
+    counters["add"] += 1
+    for t in spec.get("tags", []):
+        Tag.upsert(con, {"node_id": nid, "tag": t})
+    sub_keys = set()
+    for k, v in (spec.get("props") or {}).items():
+        _upsert_prop(con, nid, k, str(v))
+        sub_keys.add(k)
+    if sub_keys & DATE_SYNC_KEYS:
+        # a type.date/date.period prop sets the level but not the derived span — complete it so
+        # an imported time node gets its date.period/start/end (findable by date queries).
+        sync_time_node_dates(con, nid)
+    for d in spec.get("links", []):
+        _upsert_link(con, nid, d)
+    for entry in spec.get("logs", []):
+        _insert_log_with_metrics(con, nid, entry)
+    # node-level metrics → a dedicated carrier log (1 carrier → N datapoints, e.g. a CGM import)
+    if spec.get("metrics"):
+        counters["metric"] = counters.get("metric", 0) + _add_node_metrics(con, nid, spec["metrics"])
 
     if spec.get("ref"):
         ref_map[spec["ref"]] = nid
     for child in spec.get("children", []):
-        _import_node(con, child, nid, ref_map, dry, counters)
+        _import_node(con, child, nid, ref_map, counters, parent_touched)
     return nid
 
-def _import_update(con, spec, dry, counters):
+def _import_update(con, spec, counters, parent_touched):
     nid = spec.get("id")
     if not nid or not _node_exists(con, nid):
         raise ValueError(f"update target #{nid} does not exist")
@@ -407,36 +435,40 @@ def _import_update(con, spec, dry, counters):
     if "parent" in spec and spec["parent"] is not None:
         if not _node_exists(con, spec["parent"]):
             raise ValueError(f"update #{nid}: parent #{spec['parent']} does not exist")
-        # cycle guard (parity with cmd_node_reparent): FK is off, so a bad
-        # parent_id isn't DB-rejected — refuse making a node its own ancestor, which would
-        # otherwise leave a cycle that hangs the ancestor/descendant walks.
-        if spec["parent"] == nid:
-            raise ValueError(f"update #{nid}: a node cannot be its own parent")
-        if spec["parent"] in _collect_descendants(con, nid, include_deleted=True):
-            raise ValueError(
-                f"update #{nid}: parent #{spec['parent']} is a descendant of #{nid} "
-                "— reparenting there would make a cycle")
+    changes = {}
     if "title" in spec:
         try:
-            spec = {**spec, "title": _validate_title(spec["title"])}
+            changes["title"] = _validate_title(spec["title"])
         except ValueError as e:
             raise ValueError(f"update #{nid}: {e}")
-    if "status" in spec and spec["status"] is not None and spec["status"] not in _STATUSES:
-        raise ValueError(f"update #{nid}: invalid status '{spec['status']}'")
-    if "scheduled_date" in spec and spec["scheduled_date"] is not None:
-        spec = {**spec, "scheduled_date": _norm_sched(spec["scheduled_date"])}
+    if "status" in spec:
+        try:
+            changes["status"] = _validate_status(spec["status"])
+        except ValueError as e:
+            raise ValueError(f"update #{nid}: {e}")
+    if "priority" in spec:
+        try:
+            changes["priority"] = _validate_priority(spec["priority"])
+        except ValueError as e:
+            raise ValueError(f"update #{nid}: {e}")
+    if "scheduled_date" in spec:
+        changes["scheduled_date"] = _norm_sched(spec["scheduled_date"]) if spec["scheduled_date"] is not None else None
+    if "deadline_date" in spec:
+        try:
+            changes["deadline_date"] = _validate_deadline(spec["deadline_date"]) if spec["deadline_date"] is not None else None
+        except ValueError as e:
+            raise ValueError(f"update #{nid}: {e}")
+    if "body" in spec:
+        changes["body"] = spec["body"]
+    if "parent" in spec:  # move; spec key 'parent' maps to the parent_id column
+        changes["parent_id"] = spec["parent"]
+        if spec["parent"] is not None:
+            parent_touched.add(nid)
     for entry in spec.get("add_logs", []):
         try:
             _validate_log_body(entry)
         except ValueError as e:
             raise ValueError(f"update #{nid}: {e}")
-    if dry:
-        counters["update"] += 1
-        return
-    changes = {col: spec[col] for col in
-               ("status", "priority", "title", "scheduled_date", "deadline_date", "body") if col in spec}
-    if "parent" in spec:  # move; spec key 'parent' maps to the parent_id column
-        changes["parent_id"] = spec["parent"]
     if spec.get("status") == "DONE" and "closed_at" not in spec:
         changes["closed_at"] = _tu.utc_now()
     if changes:
@@ -448,7 +480,7 @@ def _import_update(con, spec, dry, counters):
     for d in spec.get("add_links", []):
         _upsert_link(con, nid, d)
     for entry in spec.get("add_logs", []):
-        _insert_log(con, nid, entry)
+        _insert_log_with_metrics(con, nid, entry)
     counters["update"] += 1
 
 def _parse_node_line(body):
@@ -637,10 +669,16 @@ _SET_COL = {"status": "status", "priority": "priority", "title": "title", "body"
             "parent": "parent_id", "scheduled": "scheduled_date", "deadline": "deadline_date"}
 
 def _validate_fieldop(con, lineno, action, field, value, errs):
-    if field == "status" and action == "set" and value not in _STATUSES:
-        errs.append(f"line {lineno}: invalid status '{value}' (valid: {'/'.join(sorted(_STATUSES))})")
-    elif field == "priority" and action == "set" and value not in ("A", "B", "C"):
-        errs.append(f"line {lineno}: invalid priority '{value}' (A/B/C)")
+    if field == "status" and action == "set":
+        try:
+            _validate_status(value)
+        except ValueError as e:
+            errs.append(f"line {lineno}: {e}")
+    elif field == "priority" and action == "set":
+        try:
+            _validate_priority(value)
+        except ValueError as e:
+            errs.append(f"line {lineno}: {e}")
     elif field == "title" and action == "clear":
         errs.append(f"line {lineno}: title cannot be cleared")
     elif field == "title" and action == "set":
@@ -659,6 +697,11 @@ def _validate_fieldop(con, lineno, action, field, value, errs):
     elif field == "scheduled" and action == "set":
         try:
             _norm_sched(value)
+        except ValueError as e:
+            errs.append(f"line {lineno}: {e}")
+    elif field == "deadline" and action == "set":
+        try:
+            _validate_deadline(value)
         except ValueError as e:
             errs.append(f"line {lineno}: {e}")
     elif field == "sched" and action == "set":
@@ -682,7 +725,8 @@ def _validate_fieldop(con, lineno, action, field, value, errs):
         errs.append(f"line {lineno}: '{field}' only applies to a log target (`~ #L<id>`)")
 
 def _exec_update(con, o):
-    """Execute ~ field operations: only touches explicitly-declared fields; never touches anything not declared."""
+    """Execute ~ field operations: only touches explicitly-declared fields; never touches anything not declared.
+    Returns True if parent_id was set on this node."""
     nid = o["id"]
     if o.get("target") == "log":
         # declarative `wl relog` / `wl retag` on one existing log
@@ -694,7 +738,8 @@ def _exec_update(con, o):
                 Log.update(con, nid, {"tag": _norm_log_tag(value)})
             elif field == "at":
                 Log.update(con, nid, {"logged_at": _resolve_log_at(Log.get(con, nid).logged_at, value)})
-        return
+        return False
+    parent_set = False
     for _, (action, field, value) in o["fieldops"]:
         if field in _SET_COL:
             col = _SET_COL[field]
@@ -703,8 +748,11 @@ def _exec_update(con, o):
             else:
                 if field == "parent":
                     v = int(value)
+                    parent_set = True
                 elif field == "scheduled":
                     v = _norm_sched(value)
+                elif field == "deadline":
+                    v = _validate_deadline(value)
                 else:
                     v = value
                 Node.update(con, nid, {col: v})
@@ -753,6 +801,7 @@ def _exec_update(con, o):
                     sync_time_node_dates(con, nid)   # complete a time node set via raw prop
             else:
                 Prop.delete(con, node_id=nid, key=value)
+    return parent_set
 
 def _fieldop_desc(action, field, value):
     if field == "metric":

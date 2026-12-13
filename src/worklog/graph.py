@@ -82,6 +82,28 @@ from .queries import (
 
 # ── tree traversal (parent_id self-reference) ──────────────────────────────────
 
+def check_parent_cycles(con, node_ids):
+    """Verify inside an active transaction that every node in `node_ids` has either no parent or
+    a live parent chain free of self-links and cycles. Raises ValueError on the first violation."""
+    for start in node_ids:
+        row = Node.get(con, start)
+        if not row or row["parent_id"] is None:
+            continue
+        pid = row["parent_id"]
+        if pid == start:
+            raise ValueError(f"#{start} cannot be its own parent")
+        seen = {start}
+        cur = pid
+        while cur is not None:
+            if cur in seen:
+                raise ValueError(f"parent #{pid} on #{start} would create a cycle")
+            seen.add(cur)
+            parent_row = Node.get(con, cur)
+            if parent_row is None:
+                raise ValueError(f"parent #{cur} on #{start} does not exist")
+            cur = parent_row["parent_id"]
+
+
 def _ancestors_chain(con, node_id):
     """The path list[Node] from the top-level root down to `node` (inclusive). Cycle-safe:
     FK enforcement is off so `parent_id` integrity isn't DB-guaranteed and a bad/legacy graph

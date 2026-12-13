@@ -1023,5 +1023,152 @@ class TestWriteValidationParity:
         m_real, _, _ = cli("import", str(f_metric))
         assert m_dry == 0 and m_real == 0
 
+    def test_apply_and_import_mutual_cycle_rejected_in_dry_run_and_real(self, cli, tmp_db, tmp_path):
+        """Two independent nodes setting each other as parent must fail in both dry-run and real."""
+        import json
+        cli("add", "node A")  # #1
+        cli("add", "node B")  # #2
+
+        wld = tmp_path / "mutual.wld"
+        wld.write_text("~ #1\n  parent 2\n~ #2\n  parent 1\n", encoding="utf-8")
+        a_dry, _, e_dry = cli("apply", str(wld), "--dry-run")
+        a_real, _, e_real = cli("apply", str(wld))
+        assert a_dry != 0 and "cycle" in e_dry
+        assert a_real != 0 and "cycle" in e_real
+
+        imp = tmp_path / "mutual.json"
+        imp.write_text(json.dumps({"update": [{"id": 1, "parent": 2}, {"id": 2, "parent": 1}]}), encoding="utf-8")
+        i_dry, _, ie_dry = cli("import", str(imp), "--dry-run")
+        i_real, _, ie_real = cli("import", str(imp))
+        assert i_dry != 0 and "cycle" in ie_dry
+        assert i_real != 0 and "cycle" in ie_real
+
+        con = tmp_db.db_connect()
+        assert con.execute("SELECT parent_id FROM node WHERE id=1").fetchone()[0] is None
+        assert con.execute("SELECT parent_id FROM node WHERE id=2").fetchone()[0] is None
+
+    def test_valid_reverse_tree_move_allowed_in_dry_run_and_real(self, cli, tmp_db, tmp_path):
+        """Reversing parent/child (#1 -> #2 flipped to #2 -> #1) succeeds regardless of op order."""
+        import json
+        cli("add", "root")                 # #1
+        cli("add", "child", "--parent", "1")  # #2
+
+        # import: child-parent flip with #1 listed BEFORE #2
+        imp = tmp_path / "flip.json"
+        imp.write_text(json.dumps({
+            "update": [{"id": 1, "parent": 2}, {"id": 2, "parent": None}]
+        }), encoding="utf-8")
+        c_dry, out_dry, err_dry = cli("import", str(imp), "--dry-run")
+        assert c_dry == 0, err_dry
+        assert "dry-run" in out_dry
+        con = tmp_db.db_connect()
+        # dry-run must leave DB untouched
+        assert con.execute("SELECT parent_id FROM node WHERE id=1").fetchone()[0] is None
+        assert con.execute("SELECT parent_id FROM node WHERE id=2").fetchone()[0] == 1
+
+        c_real, _, err_real = cli("import", str(imp))
+        assert c_real == 0, err_real
+        assert con.execute("SELECT parent_id FROM node WHERE id=1").fetchone()[0] == 2
+        assert con.execute("SELECT parent_id FROM node WHERE id=2").fetchone()[0] is None
+
+        # apply: flip back (#2 -> #1 back to #1 -> #2), #2 listed BEFORE #1
+        wld = tmp_path / "flip_back.wld"
+        wld.write_text("~ #2\n  parent 1\n~ #1\n  parent -\n", encoding="utf-8")
+        a_dry, _, ae_dry = cli("apply", str(wld), "--dry-run")
+        assert a_dry == 0, ae_dry
+        assert con.execute("SELECT parent_id FROM node WHERE id=1").fetchone()[0] == 2
+        a_real, _, ae_real = cli("apply", str(wld))
+        assert a_real == 0, ae_real
+        assert con.execute("SELECT parent_id FROM node WHERE id=1").fetchone()[0] is None
+        assert con.execute("SELECT parent_id FROM node WHERE id=2").fetchone()[0] == 1
+
+    def test_import_update_add_logs_writes_metrics_and_validates_dry_run(self, cli, tmp_db, tmp_path):
+        """update.add_logs with metrics must persist metrics on real import and validate on dry-run."""
+        import json
+        cli("add", "health tracker")  # #1
+        spec = {
+            "update": [{
+                "id": 1,
+                "add_logs": [
+                    {"body": "morning reading", "metrics": [{"tag": "glucose", "value": 5.4, "unit": "mmol/L"}]},
+                    {"metrics": [{"tag": "checkin"}]},
+                ],
+            }]
+        }
+        f = tmp_path / "upd_metrics.json"
+        f.write_text(json.dumps(spec), encoding="utf-8")
+
+        c_dry, _, err_dry = cli("import", str(f), "--dry-run")
+        assert c_dry == 0, err_dry
+        con = tmp_db.db_connect()
+        assert con.execute("SELECT COUNT(*) FROM log WHERE node_id=1").fetchone()[0] == 0
+        assert con.execute("SELECT COUNT(*) FROM metric WHERE node_id=1").fetchone()[0] == 0
+
+        c_real, _, err_real = cli("import", str(f))
+        assert c_real == 0, err_real
+        rows = con.execute("SELECT tag, value_num, unit FROM metric WHERE node_id=1 ORDER BY id").fetchall()
+        assert [(r["tag"], r["value_num"], r["unit"]) for r in rows] == [
+            ("glucose", 5.4, "mmol/L"),
+            ("checkin", 1.0, None),
+        ]
+
+        # Invalid metric inside update.add_logs fails in BOTH dry-run and real
+        f_bad = tmp_path / "upd_bad_metric.json"
+        f_bad.write_text(json.dumps({"update": [{"id": 1, "add_logs": [{"body": "x", "metrics": [{"tag": ""}]}]}]}), encoding="utf-8")
+        bm_dry, _, _ = cli("import", str(f_bad), "--dry-run")
+        bm_real, _, _ = cli("import", str(f_bad))
+        assert bm_dry != 0 and bm_real != 0
+
+    def test_import_update_rejects_bad_priority_deadline_and_log_time_in_dry_run(self, cli, tmp_db, tmp_path):
+        """Bad priority, deadline_date, and log time fail identically in dry-run and real import."""
+        import json
+        cli("add", "target", "-p", "A")  # #1
+        cases = [
+            ({"update": [{"id": 1, "priority": "Z"}]}, "priority"),
+            ({"update": [{"id": 1, "deadline_date": "invalid"}]}, "deadline"),
+            ({"update": [{"id": 1, "add_logs": [{"date": "2026-06-01", "time": "25:99", "body": "bad"}]}]}, "time"),
+            ({"add": [{"title": "x", "priority": "Z"}]}, "priority"),
+            ({"add": [{"title": "x", "deadline": "invalid"}]}, "deadline"),
+            ({"add": [{"title": "x", "logs": [{"date": "2026-06-01", "time": "25:99", "body": "bad"}]}]}, "time"),
+        ]
+        for i, (payload, needle) in enumerate(cases):
+            p = tmp_path / f"case_{i}.json"
+            p.write_text(json.dumps(payload), encoding="utf-8")
+            c_dry, _, e_dry = cli("import", str(p), "--dry-run")
+            c_real, _, e_real = cli("import", str(p))
+            assert c_dry != 0 and needle in e_dry.lower(), f"dry case {i}: {e_dry}"
+            assert c_real != 0 and needle in e_real.lower(), f"real case {i}: {e_real}"
+
+        con = tmp_db.db_connect()
+        row = con.execute("SELECT priority, deadline_date FROM node WHERE id=1").fetchone()
+        assert row["priority"] == "A" and row["deadline_date"] is None
+
+    def test_shared_validation_on_add_edit_and_apply_deadline(self, cli, tmp_db, tmp_path):
+        """add/edit/apply enforce shared status/deadline/log validation while allowing deadline clear."""
+        c1, _, e1 = cli("add", "bad status", "--status", "BOGUS")
+        assert c1 != 0 and "status" in e1.lower()
+        c2, _, e2 = cli("add", "bad deadline", "--deadline", "invalid")
+        assert c2 != 0 and "deadline" in e2.lower()
+        c3, _, e3 = cli("add", "bad log", "--log", "   ")
+        assert c3 != 0 and "empty" in e3.lower()
+
+        cli("add", "good task", "--deadline", "2026-06-30")  # #1
+        c4, _, e4 = cli("node", "edit", "1", "--deadline", "invalid")
+        assert c4 != 0 and "deadline" in e4.lower()
+        c5, _, _ = cli("node", "edit", "1", "--deadline", "")  # clearing still works
+        assert c5 == 0
+
+        wld = tmp_path / "bad_dl.wld"
+        wld.write_text("~ #1\n  deadline invalid\n", encoding="utf-8")
+        c6, _, e6 = cli("apply", str(wld), "--dry-run")
+        c7, _, e7 = cli("apply", str(wld))
+        assert c6 != 0 and "deadline" in e6.lower()
+        assert c7 != 0 and "deadline" in e7.lower()
+
+        con = tmp_db.db_connect()
+        assert con.execute("SELECT COUNT(*) FROM node").fetchone()[0] == 1
+        assert con.execute("SELECT deadline_date FROM node WHERE id=1").fetchone()[0] is None
+
+
 
 

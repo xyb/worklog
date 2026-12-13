@@ -464,6 +464,38 @@ class TestWriteCommandsJson:
         cli("add", "b")
         rows = _j(cli, "done", "1", "2", "-o", "json")
         assert len(rows) == 2 and {r["id"] for r in rows} == {1, 2}
+        assert all("log_id" not in r for r in rows)
+
+    def test_add_and_done_with_log_return_real_log_id_receipt(self, cli):
+        """add --log and done --log return optional real log_id in JSON and #L<id> in text;
+        calls without --log preserve the legacy schema without log_id."""
+        # add without --log: no log_id key
+        plain = _j(cli, "add", "no log task", "-o", "json")
+        assert "log_id" not in plain
+
+        # add with --log: returns real log_id
+        d_add = _j(cli, "add", "logged task", "--log", "kickoff note", "-o", "json")
+        assert isinstance(d_add.get("log_id"), int)
+        shown = _j(cli, "log", "show", f"L{d_add['log_id']}", "-o", "json")
+        assert shown["body"] == "kickoff note" and shown["node_id"] == d_add["id"]
+
+        # text receipt also shows #L<id>
+        code_t, out_t, _ = cli("add", "text task", "--log", "hello")
+        assert code_t == 0 and "+ log #L" in out_t
+
+        # done --log returns per-node real log_id
+        rows = _j(cli, "done", str(plain["id"]), str(d_add["id"]), "--log", "shipped", "-o", "json")
+        assert len(rows) == 2
+        for r in rows:
+            assert isinstance(r.get("log_id"), int)
+            lg = _j(cli, "log", "show", f"L{r['log_id']}", "-o", "json")
+            assert lg["body"] == "shipped" and lg["node_id"] == r["id"]
+
+        # done --log whitespace-only rejected before mutating status
+        cli("add", "open task")  # #4
+        c_bad, _, e_bad = cli("done", "4", "--log", "   ")
+        assert c_bad != 0 and "empty" in e_bad.lower()
+
 
 
 class TestLogShowJson:

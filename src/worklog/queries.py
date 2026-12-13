@@ -28,7 +28,7 @@ def _insert_log(con, nid, entry):
     import re as _re
     date, time_part, body = None, None, entry
     if isinstance(entry, dict):
-        date, time_part, body = entry.get("date"), entry.get("time"), entry["body"]
+        date, time_part, body = entry.get("date"), entry.get("time"), entry.get("body") or ""
     else:
         m = _re.match(r"^(\d{4}-\d{2}-\d{2})[ T](.*)$", entry)
         if m:
