@@ -21,6 +21,10 @@ first line; continuation lines align (spaces) under the `> ` content column.
   wl day --overview          bounded summary: full planned/unplanned + check-in counts, goal, limited open tasks (--limit N, default 10, 0 = all), recap preview + `wl recap --date <day>` expansion
   wl day -o json             machine-readable: meta (+ goal progress) + tasks-with-logs + clock
 
+In `--overview`, planned and unplanned `open` counts include all nonterminal nodes.
+A recurring task checked in that day stays open but shows `[x]` as a goal target.
+The actionable list (`open_tasks`) and `open_by_priority` exclude it for that day.
+
 Planned vs unplanned: a task you `wl sched` to that day is "planned"; a task you only
 logged on that day (no schedule) is "unplanned". Scheduling, not tags, drives this.
 

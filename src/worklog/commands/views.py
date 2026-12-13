@@ -325,6 +325,14 @@ def _goal_progress(con, node_id, body, rows=None):
     return f" [{done}/{total}] {emoji}"
 
 
+def _goal_target_marker(target):
+    """Show a checked-in target as done while preserving terminal markers."""
+    status = target["status"]
+    if target["done"] and status not in TERMINAL_STATUSES:
+        status = "DONE"
+    return _status_marker(status), _STATUS_STYLE.get(status, "todo")
+
+
 def _emit_goal_targets(con, node_id, indent="     ", rows=None):
     """Print a goal's structured targets as a numbered, status-marked list (priority order):
     `<indent>1. [x] #630 title`. No-op if the goal has no structured targets. Shared by
@@ -332,14 +340,13 @@ def _emit_goal_targets(con, node_id, indent="     ", rows=None):
     `rows`: pre-fetched `_goal_target_rows` to reuse."""
     rows = _goal_target_rows(con, node_id) if rows is None else rows
     for n, r in enumerate(rows, 1):
-        # a settled recurring target keeps its TODO status but reads as [x] — same as `wl day`
-        mk_plain = "[x]" if r["done"] and r["status"] not in TERMINAL_STATUSES else _status_marker(r["status"])
+        mk_plain, style = _goal_target_marker(r)
         # budget the title against the ACTUAL plain prefix width (indent + "N. " + marker + #id),
         # so the truncated line fits the terminal on ONE line (no soft-wrap to a flush-left tail)
         prefix_plain = f"{indent}{n}. {mk_plain} #{r['id']} "
         title = _truncate_log_body(r["title"], indent_cols=_display_width(prefix_plain), full=False)
-        mk = _c(mk_plain, "done" if mk_plain == "[x]" else _STATUS_STYLE.get(r["status"], "todo"))
-        out(f"{indent}{n}. " + mk + " " + _c(f"#{r['id']}", "id") + " " + title)
+        mk = _c(mk_plain, style)
+        out(f"{indent}{n}. " + mk + " " + _c(f"#{r['id']}", "id") + " " + _c(title))
 
 
 def _month_node_for_date(con, target):
@@ -758,7 +765,7 @@ def _render_day_overview(data, capped=None):
         prog_str = f" [{prog['done']}/{prog['total']}]" if prog else ""
         out(_c("🎯 " + data["goal"] + prog_str, "meta"))
         for gt in data.get("goal_targets", []):
-            mk = _c(_status_marker(gt["status"]), _STATUS_STYLE.get(gt["status"], "todo"))
+            mk = _c(*_goal_target_marker(gt))
             out("  " + mk + " " + _c(f"#{gt['id']}", "id") + " " + _c(gt["title"]))
 
     # counts
@@ -825,6 +832,13 @@ def cmd_day(args, con):
             die(f"invalid date '{args.date}' (use YYYY-MM-DD / today / yesterday / day-before-yesterday / tomorrow / day-after-tomorrow)")
     else:
         target = _tu.today()
+    overview = getattr(args, "overview", False)
+    if overview:
+        limit = getattr(args, "limit", None)
+        if limit is None:
+            limit = 10
+        if limit < 0:
+            die("--limit must be >= 0")
     # backstop: close any forgotten clock running >12h (wl day is the most-used view, so it's a
     # natural place to catch a zombie timer) — capped, reported in the header. Only when viewing
     # TODAY: looking at a past/future day is a pure historical read and must not mutate the live
@@ -842,12 +856,7 @@ def cmd_day(args, con):
     inc_cancel = getattr(args, "show_canceled", False) or bool(getattr(args, "status", None))
     nf = make_node_filter(con, args)
 
-    if getattr(args, "overview", False):
-        limit = getattr(args, "limit", None)
-        if limit is None:
-            limit = 10
-        if limit < 0:
-            die("--limit must be >= 0")
+    if overview:
         ov_items, sched_ids = _collect_day_overview_items(con, target, inc_cancel)
         if nf:
             ov_items = {nid: row for nid, row in ov_items.items() if nf(nid)}

@@ -223,6 +223,30 @@ class TestRecapDiff:
         con.commit()
         return con
 
+    @pytest.mark.parametrize("surface", ["recap", "goal", "listing", "hint", "diff", "target"])
+    def test_color_preserves_literal_text(self, cli, tmp_db, monkeypatch, surface):
+        import json
+        import re
+        monkeypatch.setenv("COLUMNS", "160")
+        literal = "[/] [red]text[/red] [[doc]]"
+        cli("add", literal if surface == "target" else "Task")
+        if surface == "diff":
+            self._stale_recap(cli, tmp_db)
+            cli("log", "1", literal)
+            command = ("recap", "--diff")
+        elif surface == "hint":
+            command = ("goal", f"{literal} #1")
+        else:
+            body = "Plan" if surface == "target" else literal
+            day = json.loads(cli("-o", "json", "goal", body, "1")[1])["node_id"]
+            cli("recap", literal)
+            command = {"listing": ("goal", "ls", str(day)), "target": ("goal",)}.get(surface, (surface,))
+        code, plain, _ = cli("--color", "never", *command)
+        assert code == 0 and literal in plain
+        code, colored, _ = cli("--color", "always", *command)
+        assert code == 0 and "\x1b[" in colored
+        assert re.sub(r"\x1b\[[0-9;]*m", "", colored) == plain
+
     def test_diff_shows_notes_excludes_checkin(self, cli, tmp_db):
         con = self._stale_recap(cli, tmp_db)
         cli("add", "work item")

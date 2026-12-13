@@ -622,6 +622,35 @@ class TestDayOverview:
         assert ov_q < full_q, f"expected fewer SQL queries: overview={ov_q} vs full={full_q}"
         assert ov_b < full_b, f"expected fewer UTF-8 bytes: overview={ov_b} vs full={full_b}"
 
+    def test_overview_checked_in_goal_is_open_but_not_actionable(self, cli):
+        import json
+        cli("add", "Daily walk", "--prop", "type.habit=true")
+        cli("sched", "1", "--recur", "daily")
+        cli("goal", "Move", "1")
+        cli("tick", "1")
+        data = json.loads(cli("-o", "json", "day", "--overview")[1])
+        target, = data["goal_targets"]
+        assert target["done"] and target["status"] == "TODO"
+        assert data["counts"]["planned"]["open"] == 1
+        assert data["open_tasks"]["total"] == sum(data["counts"]["open_by_priority"].values()) == 0
+        text = cli("day", "--overview")[1]
+        assert "Move [1/1]" in text and "  [x] #1 Daily walk" in text
+
+    def test_overview_invalid_limit_preserves_stale_clock(self, cli, tmp_db):
+        from datetime import datetime, timedelta
+        cli("add", "Task")
+        start = (datetime.now() - timedelta(hours=30)).strftime("%Y-%m-%d %H:%M")
+        assert cli("start", "1", "--at", start)[0] == 0
+        con = tmp_db.db_connect()
+        query = "SELECT * FROM clock WHERE node_id=1"
+        before = con.execute(query).fetchone()
+        assert before["end_at"] is None
+        code, _, error = cli("day", "--overview", "--limit", "-1")
+        assert code != 0 and "--limit must be >= 0" in error
+        assert con.execute(query).fetchone() == before
+        assert cli("day", "--overview")[0] == 0
+        assert con.execute(query).fetchone()["elapsed_sec"] == 12 * 3600
+
     def test_overview_color_always_escapes_status_marker_and_markup(self, cli):
         """Real Rich color output renders DOING [/] and markup-bearing titles without MarkupError."""
         import json, re

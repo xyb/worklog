@@ -89,7 +89,7 @@ def _goal_id_hint(con, body, already, set_stem, full_stem):
         out(_c(f"  💡 {shown} in the text aren't structured targets yet — set them on this goal:", "meta"))
         out(f"  {set_stem} {tail}")
         out(_c("  (or include them inline next time:)", "meta"))
-        out(f"  {full_stem} {tail}")
+        out(_c(f"  {full_stem} {tail}"))
     elif not already:
         out(_c("  💡 no target nodes — link the goal to the tasks it delivers (priority order):", "meta"))
         out(f"  {set_stem} <id…>")
@@ -120,7 +120,7 @@ def cmd_goal(args, con):
         _progress = _goal_progress(con, nid, _body)
         result = {"body": _body, "logged_at": row.logged_at}
         return TextRenderable(result, lambda: (
-            out(_body + _c(_progress, "meta")) or _emit_goal_targets(con, nid)
+            out(_c(_body) + _c(_progress, "meta")) or _emit_goal_targets(con, nid)
         ))
     goals = getattr(args, "goals", None) or []
     if goals:
@@ -176,7 +176,7 @@ def cmd_summary_prop(args, con):
         _body = row.body
         _when = _tu.utc_to_local(at)[:16] + " local" if at else ""
         _suffix = _c(f"  (written at {_when})", "meta") if _when else ""
-        return TextRenderable(result, lambda: out(_body + _suffix))
+        return TextRenderable(result, lambda: out(_c(_body) + _suffix))
     nid = _ensure_day(con, d)
     log_id = _set_typed_log(con, nid, "summary", args.text)
     con.commit()
@@ -220,7 +220,7 @@ def _recap_diff(con, nid, day_iso, label):
         body = _truncate_log_body(r["body"], 0)
         render_lines.append("  " + _c(f"#L{r['id']}", "id") + " "
                             + _c(f"[{_tu.utc_to_local(r['logged_at'])[11:16]}]", "meta") + " "
-                            + _c(f"#{r['node_id']} '{title}'", "meta") + ": " + body)
+                            + _c(f"#{r['node_id']} '{title}'", "meta") + ": " + _c(body))
         result_rows.append(RecapDiffEntry(log_id=r["id"], node_id=r["node_id"], title=title,
                                           logged_at=r["logged_at"], body=r["body"]))
     return TextRenderable(RecapDiffResult(recap_at=at, changes=result_rows),
@@ -283,7 +283,7 @@ def cmd_goal_ls(args, con):
     def _render():
         for field in _RESERVED_LOG_TAGS:
             if field in result:
-                out(_c(f"  #{_nid} {field}", "id") + _c(": ", "meta") + result[field]["body"])
+                out(_c(f"  #{_nid} {field}", "id") + _c(": ", "meta") + _c(result[field]["body"]))
                 if field == "goal":
                     _emit_goal_targets(con, _nid, indent="       ")
         if not result:
