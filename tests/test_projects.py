@@ -332,3 +332,21 @@ class TestProjectsLimitWindow:
         _, out, _ = cli("projects", "--year", "2099")
         assert "old" not in out   # a 2099 window excludes the 2020 activity
 
+
+
+def test_overview_active_limit(cli):
+    """The direct active list stays an array with exact totals and an executable expansion."""
+    import json
+    cli('add', 'root')
+    for nid in range(2, 5):
+        cli('add', f'child {nid}', '--parent', '1')
+        cli('wait', str(nid))
+    args = ('overview', '1', '--limit', '2')
+    data = json.loads(cli(*args, '-o', 'json')[1])
+    assert [item['id'] for item in data['direct_active']] == [2, 3]
+    assert data['direct_active_total'] == 3 and data['direct_active_omitted'] == 1
+    command = data['direct_active_full_cmd']
+    assert command in cli(*args)[1]
+    expanded = json.loads(cli(*command.split()[1:], '-o', 'json')[1])
+    assert [item['id'] for item in expanded] == [2, 3, 4]
+    assert len(json.loads(cli('overview', '1', '--limit', '0', '-o', 'json')[1])['direct_active']) == 3

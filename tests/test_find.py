@@ -201,3 +201,65 @@ class TestFindScopeAndLogIds:
         assert rows[0]["matched_log_ids"] == [1]
 
 
+
+
+class TestFindPages:
+    @pytest.mark.parametrize('term', ['%', '_', '!', r'\%'])
+    def test_literal(self, cli, term):
+        """LIKE punctuation matches literally in discovery and previews."""
+        import json
+        cli('add', 'prefix' + term)
+        cli('add', 'prefixX')
+        cli('log', '1', 'yes' + term)
+        cli('log', '1', 'decoy')
+        rows = json.loads(cli('find', term, '-o', 'json')[1])
+        assert [row['id'] for row in rows] == [1]
+        assert rows[0]['matched_log_ids'] == [1]
+        assert 'decoy' not in cli('find', term)[1]
+        assert len(json.loads(cli('find', 'pre%_', '--wildcards', '-o', 'json')[1])) == 2
+
+    def test_pages(self, cli):
+        """Page only matching logs, leaving the node limit and legacy shape intact."""
+        import json
+        cli('add', 'first', '-p', 'A')
+        cli('add', 'second', '-p', 'B')
+        for body in ('hit one', 'miss', 'hit two', 'hit three'):
+            cli('log', '1', body)
+        cli('log', '2', 'hit four')
+        args = ('find', 'hit', '--limit', '1')
+        legacy, = json.loads(cli(*args, '-o', 'json')[1])
+        assert legacy['matched_log_ids'] == [1, 3, 4] and 'matched_log_total' not in legacy
+        page = (*args, '--log-limit', '2')
+        first, = json.loads(cli(*page, '-o', 'json')[1])
+        assert first['matched_log_total'] == 3 and first['matched_log_omitted'] == 1
+        assert first['matched_log_next_offset'] == 2
+        second, = json.loads(cli(*page, '--log-offset', str(first['matched_log_next_offset']), '-o', 'json')[1])
+        assert first['matched_log_ids'] + second['matched_log_ids'] == legacy['matched_log_ids']
+        assert second['matched_log_next_offset'] is None
+        text = cli(*page)[1]
+        assert text.count('log: ') == 2 and 'three' not in text and '--log-offset 2' in text
+        assert 'three' in cli(*page, '--log-offset', '2')[1]
+        both = json.loads(cli('find', 'hit', '--log-limit', '2', '-o', 'json')[1])
+        assert [row['matched_log_ids'] for row in both] == [[1, 3], [5]]
+        assert both[1]['matched_log_next_offset'] is None
+        for option in ('--log-offset', '--log-limit'):
+            assert cli(*args, option, '-1')[0] != 0
+
+    def test_scope_sql(self, cli, tmp_db, monkeypatch):
+        """Every LIKE probe includes the intersection of both scopes in SQL."""
+        cli('add', 'root')
+        cli('add', 'target', '--parent', '1')
+        cli('add', 'target nested', '--parent', '2')
+        statements = []
+        connect = tmp_db.db_connect
+
+        def trace():
+            con = connect()
+            con.set_trace_callback(statements.append)
+            return con
+
+        monkeypatch.setattr(tmp_db, 'db_connect', trace)
+        text = cli('find', 'target', '--root', '1', '--parent', '1')[1]
+        assert '1 hits' in text and 'nested' not in text
+        probes = [sql for sql in statements if ' LIKE ' in sql]
+        assert probes and all(' IN (2)' in sql for sql in probes)

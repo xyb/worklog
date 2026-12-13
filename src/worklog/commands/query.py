@@ -343,7 +343,12 @@ def cmd_find(args, con):
     if not q or not q.strip():
         die("search term cannot be empty (empty query would dump all nodes)")
     q = q.strip()
-    like = f"%{q}%"
+    term = q if args.wildcards else q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    like = f"%{term}%"
+    escape = "" if args.wildcards else " ESCAPE '!'"
+    if args.log_offset < 0 or (args.log_limit is not None and args.log_limit < 0):
+        die("--log-limit and --log-offset must be >= 0")
+    paged = args.log_limit is not None or args.log_offset > 0
     if args.in_:
         fields = set(args.in_.split(","))
         bad = fields - _VALID_FIND_FIELDS
@@ -366,39 +371,50 @@ def cmd_find(args, con):
         scope_ids = direct_ids if scope_ids is None else (scope_ids & direct_ids)
 
     hits = {}  # node_id -> set of fields with hits
-    log_hit_ids = {}  # node_id -> sorted list of matched log IDs
+    log_hit_ids = {}
+    log_totals = {}
 
-    def mark(rows, where):
-        for r in rows:
-            nid = r[0]
-            if scope_ids is not None and nid not in scope_ids:
+    def matches(table, column, projection, *, nid=None):
+        # Only internal identifiers and clauses. Bind the scope and pattern separately.
+        owner = "id" if table == "node" else "node_id"
+        conditions = {}
+        if nid is not None:
+            conditions[owner] = nid
+        elif scope_ids is not None:
+            conditions[owner + "__in"] = scope_ids
+        where, params = _db.clause(**conditions)
+        where.extend([_db.ALIVE, f"{column} LIKE ?{escape}"])
+        params.append(like)
+        sql = f"SELECT {projection} FROM {table} WHERE {' AND '.join(where)}"
+        if table == "log":
+            sql += " ORDER BY id"
+            if nid is not None and paged:
+                sql += " LIMIT ? OFFSET ?"
+                params.extend([args.log_limit or -1, args.log_offset])
+        return con.execute(sql, params)
+
+    for field, table, column in (("title", "node", "title"), ("body", "node", "body"),
+                                 ("tag", "tag", "tag"), ("link", "link", "vault_doc"),
+                                 ("prop", "prop", "value"), ("prop", "prop", "key")):
+        if field not in fields:
+            continue
+        projection = "id" if table == "node" else "DISTINCT node_id"
+        if column == "key":
+            projection = "node_id, key"
+        for row in matches(table, column, projection):
+            if column == "key" and row["key"].startswith((_nt.TYPE_NS, _nt.DATE_NS)):
                 continue
-            hits.setdefault(nid, set()).add(where)
+            hits.setdefault(row[0], set()).add(field)
 
-    if "title" in fields:
-        mark(_db.query(con, "node", cols="id", title__like=like), "title")
-    if "body" in fields:
-        mark(_db.query(con, "node", cols="id", body__like=like), "body")
     if "log" in fields:
-        for r in _db.query(con, "log", cols="id, node_id", body__like=like, order="id"):
-            nid = r["node_id"]
-            if scope_ids is not None and nid not in scope_ids:
-                continue
+        # Stream IDs for exact counts without retaining omitted matches or reading previews.
+        for row in matches("log", "body", "node_id, id"):
+            nid = row["node_id"]
             hits.setdefault(nid, set()).add("log")
-            log_hit_ids.setdefault(nid, []).append(r["id"])
-    if "tag" in fields:
-        mark(_db.query(con, "tag", cols="DISTINCT node_id", tag__like=like), "tag")
-    if "prop" in fields:
-        # Match prop VALUES (any prop) + USER prop KEYS — but NOT the reserved type.*/date.* keys.
-        # Every classified node carries those keys post-backfill, so without this exclusion a
-        # search like `find date` / `find type` / `find period` would flood with every time/para
-        # node by key name alone (the keys are system metadata, not user content).
-        key_rows = [r for r in _db.query(con, "prop", cols="node_id, key", key__like=like)
-                    if not (r["key"].startswith(_nt.TYPE_NS) or r["key"].startswith(_nt.DATE_NS))]
-        val_rows = list(_db.query(con, "prop", cols="node_id", value__like=like))
-        mark(key_rows + val_rows, "prop")
-    if "link" in fields:
-        mark(_db.query(con, "link", cols="DISTINCT node_id", vault_doc__like=like), "link")
+            log_totals[nid] = log_totals.get(nid, 0) + 1
+            ids = log_hit_ids.setdefault(nid, [])
+            if log_totals[nid] > args.log_offset and (not args.log_limit or len(ids) < args.log_limit):
+                ids.append(row["id"])
 
     inc_cancel = getattr(args, "show_canceled", False)
     rows = []
@@ -411,8 +427,7 @@ def cmd_find(args, con):
             continue
         rows.append(n)
     if not rows:
-        captured_q = q
-        return TextRenderable([], lambda: out(f"(no matches for '{captured_q}')"))
+        return TextRenderable([], lambda: out(_c(f"(no matches for '{q}')")))
     rows.sort(key=lambda n: (n["priority"] or "Z", n["id"]))
     total = len(rows)
     # --limit: default 20 to avoid flooding; --limit 0 / --all shows all
@@ -426,21 +441,33 @@ def cmd_find(args, con):
     else:
         display_rows = rows
         header_msg = _c(f"'{q}' {total} hits:", "header")
+
+    def log_fields(nid):
+        if nid not in log_hit_ids:
+            return {}
+        ids = log_hit_ids[nid]
+        result = {"matched_log_ids": ids}
+        if paged:
+            count = log_totals[nid]
+            end = args.log_offset + len(ids)
+            result.update(matched_log_total=count, matched_log_omitted=count - len(ids),
+                          matched_log_next_offset=end if end < count else None)
+        return result
+
     json_result = [{
         "id": n["id"], "title": n["title"], "type": node_type(con, n),
         "status": n["status"], "priority": n["priority"],
         "matched_fields": sorted(hits[n["id"]]),
-        **({"matched_log_ids": log_hit_ids[n["id"]]} if n["id"] in log_hit_ids else {}),
+        **log_fields(n["id"]),
     } for n in display_rows]
     captured_display_rows = display_rows
     captured_hits = hits
-    captured_like = like
     captured_header = header_msg
     captured_q2 = q
 
     def _render():
         out(captured_header)
-        for n in captured_display_rows:
+        for n, item in zip(captured_display_rows, json_result):
             nid = n["id"]
             where = captured_hits[nid]
             out(_node_line(con, n, hl=captured_q2) + "  " + _c(f"«{'/'.join(sorted(where))}»", "meta"))
@@ -448,16 +475,21 @@ def cmd_find(args, con):
             if "body" in where and n["body"]:
                 out(_detail_line("body:", _snippet(n["body"], captured_q2)))
             if "log" in where:
-                for r in _db.query(con, "log", cols="id, body", node_id=nid, body__like=captured_like, order="id"):
+                for r in matches("log", "body", "id, body", nid=nid):
                     out(_detail_line("log:", f"#L{r['id']} " + _snippet(r["body"], captured_q2)))
+                if item.get("matched_log_omitted"):
+                    next_offset = item["matched_log_next_offset"]
+                    hint = f"next --log-offset {next_offset}" if next_offset is not None else "end of matches"
+                    out(_c(f"    {len(log_hit_ids[nid])}/{log_totals[nid]} logs, {item['matched_log_omitted']} omitted, {hint}", "meta"))
             if "tag" in where:
-                tg = [r["tag"] for r in _db.query(con, "tag", cols="tag", node_id=nid, tag__like=captured_like)]
-                out(_detail_line("tag:", _hl(", ".join(tg), captured_q2)))
+                tags = [r["tag"] for r in matches("tag", "tag", "tag", nid=nid)]
+                out(_detail_line("tag:", _hl(", ".join(tags), captured_q2)))
             if "prop" in where:
-                for r in con.execute(f"SELECT key,value FROM prop WHERE node_id=? AND (key LIKE ? OR value LIKE ?) AND {_db.ALIVE}", (nid, captured_like, captured_like)):
+                for r in con.execute(f"SELECT key,value FROM prop WHERE node_id=? AND {_db.ALIVE} "
+                                     f"AND (key LIKE ?{escape} OR value LIKE ?{escape})", (nid, like, like)):
                     out(_detail_line("prop:", _hl(f"{r['key']}={r['value']}", captured_q2)))
             if "link" in where:
-                for r in _db.query(con, "link", cols="vault_doc", node_id=nid, vault_doc__like=captured_like):
+                for r in matches("link", "vault_doc", "vault_doc", nid=nid):
                     out(_detail_line("link:", _hl(f"[[{r['vault_doc']}]]", captured_q2)))
 
     return TextRenderable(json_result, _render)
@@ -800,13 +832,15 @@ def cmd_overview(args, con):
     for r in direct_rows:
         st = r["status"] or "TODO"
         direct_by_status[st] = direct_by_status.get(st, 0) + 1
-        if st in ("DOING", "WAIT"):
+        if st in ("DOING", "WAIT") and (not limit or len(direct_active) < limit):
             direct_active.append({
                 "id": r["id"],
                 "title": r["title"],
                 "status": st,
                 "priority": r["priority"],
             })
+
+    active_total = sum(direct_by_status.get(status, 0) for status in ("DOING", "WAIT"))
 
     # 2. Subtree (all descendants, excluding self)
     desc_ids = sorted(i for i in _collect_descendants(con, nid) if i != nid)
@@ -902,6 +936,9 @@ def cmd_overview(args, con):
             "by_status": direct_by_status,
         },
         "direct_active": direct_active,
+        "direct_active_total": active_total,
+        "direct_active_omitted": active_total - len(direct_active),
+        "direct_active_full_cmd": f"wl ls --parent {nid} --status DOING,WAIT --limit 0",
         "subtree": {
             "total": subtree_total,
             "by_status": subtree_by_status,
@@ -957,7 +994,9 @@ def cmd_overview(args, con):
             out(_c("  tag-linked (0): none", "meta"))
 
         if data["direct_active"]:
-            out(_c(f"  direct active ({len(data['direct_active'])}):", "header"))
+            out(_c(f"  direct active ({len(direct_active)}/{active_total}):", "header"))
+            if data["direct_active_omitted"]:
+                out(_c(f"    {data['direct_active_omitted']} omitted, see {data['direct_active_full_cmd']}", "meta"))
             for item in data["direct_active"]:
                 mk = _c(_status_marker(item["status"]), _STATUS_STYLE.get(item["status"], "todo"))
                 out("    " + mk + " " + _c(f"#{item['id']}", "id") + " " + _c(item["title"]))
@@ -1666,6 +1705,8 @@ def cmd_logs(args, con):
     from_sql = f"FROM log JOIN node ON log.node_id = node.id{where_sql}"
 
     if getattr(args, "compact", False):
+        if args.by_task or args.group == "day":
+            die("--compact cannot be combined with --by-task or --group day")
         default_limit = 10
         raw_offset = getattr(args, "offset", None)
         offset = 0 if raw_offset is None else raw_offset
