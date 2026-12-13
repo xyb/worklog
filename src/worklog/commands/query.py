@@ -352,18 +352,40 @@ def cmd_find(args, con):
     else:
         fields = _VALID_FIND_FIELDS
     para = getattr(args, "para", None)   # exact type.para role filter (area/project/task)
+    root_id = getattr(args, "root", None)
+    parent_id = getattr(args, "parent", None)
+    scope_ids = None
+    if root_id is not None:
+        if not _node_exists(con, root_id):
+            die(f"node #{root_id} not found")
+        scope_ids = set(_collect_descendants(con, root_id))
+    if parent_id is not None:
+        if not _node_exists(con, parent_id):
+            die(f"node #{parent_id} not found")
+        direct_ids = {r["id"] for r in _db.query(con, "node", cols="id", parent_id=parent_id)}
+        scope_ids = direct_ids if scope_ids is None else (scope_ids & direct_ids)
+
     hits = {}  # node_id -> set of fields with hits
+    log_hit_ids = {}  # node_id -> sorted list of matched log IDs
 
     def mark(rows, where):
         for r in rows:
-            hits.setdefault(r[0], set()).add(where)
+            nid = r[0]
+            if scope_ids is not None and nid not in scope_ids:
+                continue
+            hits.setdefault(nid, set()).add(where)
 
     if "title" in fields:
         mark(_db.query(con, "node", cols="id", title__like=like), "title")
     if "body" in fields:
         mark(_db.query(con, "node", cols="id", body__like=like), "body")
     if "log" in fields:
-        mark(_db.query(con, "log", cols="DISTINCT node_id", body__like=like), "log")
+        for r in _db.query(con, "log", cols="id, node_id", body__like=like, order="id"):
+            nid = r["node_id"]
+            if scope_ids is not None and nid not in scope_ids:
+                continue
+            hits.setdefault(nid, set()).add("log")
+            log_hit_ids.setdefault(nid, []).append(r["id"])
     if "tag" in fields:
         mark(_db.query(con, "tag", cols="DISTINCT node_id", tag__like=like), "tag")
     if "prop" in fields:
@@ -408,6 +430,7 @@ def cmd_find(args, con):
         "id": n["id"], "title": n["title"], "type": node_type(con, n),
         "status": n["status"], "priority": n["priority"],
         "matched_fields": sorted(hits[n["id"]]),
+        **({"matched_log_ids": log_hit_ids[n["id"]]} if n["id"] in log_hit_ids else {}),
     } for n in display_rows]
     captured_display_rows = display_rows
     captured_hits = hits
@@ -425,8 +448,8 @@ def cmd_find(args, con):
             if "body" in where and n["body"]:
                 out(_detail_line("body:", _snippet(n["body"], captured_q2)))
             if "log" in where:
-                for r in _db.query(con, "log", cols="body", node_id=nid, body__like=captured_like, order="id"):
-                    out(_detail_line("log:", _snippet(r["body"], captured_q2)))
+                for r in _db.query(con, "log", cols="id, body", node_id=nid, body__like=captured_like, order="id"):
+                    out(_detail_line("log:", f"#L{r['id']} " + _snippet(r["body"], captured_q2)))
             if "tag" in where:
                 tg = [r["tag"] for r in _db.query(con, "tag", cols="tag", node_id=nid, tag__like=captured_like)]
                 out(_detail_line("tag:", _hl(", ".join(tg), captured_q2)))
@@ -1644,7 +1667,7 @@ def cmd_logs(args, con):
     sql = f"SELECT {cols} FROM log JOIN node ON log.node_id = node.id"
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY log.logged_at"
+    sql += " ORDER BY log.logged_at, log.id"
     rows = con.execute(sql, params).fetchall()
     # shared --tag/--para/--status filter: drop logs whose node doesn't match
     nf = make_node_filter(con, args)
@@ -1653,6 +1676,63 @@ def cmd_logs(args, con):
     if match:
         needle = match.casefold()
         rows = [r for r in rows if needle in (r["body"] or "").casefold()]
+
+    if getattr(args, "compact", False):
+        total = len(rows)
+        offset = getattr(args, "offset", 0) or 0
+        if offset < 0:
+            die("--offset must be >= 0")
+        tail = getattr(args, "tail", None)
+        limit = getattr(args, "limit", None)
+        no_body = getattr(args, "no_body", False)
+        if tail is not None and tail < 0:
+            die("--tail must be >= 0")
+        if limit is not None and limit < 0:
+            die("--limit must be >= 0")
+        if tail is not None and tail > 0:
+            selected = rows[-tail:]
+            next_offset = None
+        else:
+            sliced = rows[offset:]
+            if limit is not None and limit > 0:
+                selected = sliced[:limit]
+                next_offset = (offset + len(selected)) if (offset + len(selected) < total) else None
+            else:
+                selected = sliced
+                next_offset = None
+        compact_items = []
+        for r in selected:
+            item = {
+                "id": r["id"],
+                "node_id": r["node_id"],
+                "logged_at": _tu.utc_to_local(r["logged_at"]),
+                "tag": r["tag"],
+                "title": r["title"],
+                "full_cmd": f"wl log show L{r['id']}",
+            }
+            if not no_body:
+                item["body"] = r["body"]
+            compact_items.append(item)
+        compact_payload = {
+            "total": total,
+            "shown": len(compact_items),
+            "omitted": max(0, total - len(compact_items)),
+            "offset": offset,
+            "next_offset": next_offset,
+            "items": compact_items,
+        }
+
+        def _render_compact():
+            out(_c(f"logs: {compact_payload['shown']}/{total} shown"
+                   + (f" (next --offset {next_offset})" if next_offset is not None else ""), "meta"))
+            for it in compact_items:
+                line = _c(f"#L{it['id']}", "id") + " " + _c(it["logged_at"][:16], "meta") + " " + _c(f"#{it['node_id']}", "id") + " " + _c(it["title"])
+                if not no_body and it.get("body"):
+                    first = next((ln.strip() for ln in it["body"].splitlines() if ln.strip()), "")
+                    line += " · " + (first[:80] + "…" if len(first) > 80 else first)
+                out(line)
+
+        return TextRenderable(compact_payload, _render_compact)
 
     json_data = _logs_json_data(rows)
 

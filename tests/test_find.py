@@ -164,3 +164,40 @@ class TestFindValidation:
         with pytest.raises(SystemExit):  # argparse choices rejects 'bogus' at parse time
             cli("find", "t1", "--para", "bogus")
 
+
+class TestFindScopeAndLogIds:
+    """`wl find` scope filtering (`--root` / `--parent`) and real log IDs (`#L<id>`) on log hits."""
+
+    def test_find_root_and_parent_scope(self, cli):
+        import json
+        cli("add", "Proj A", "--para", "project")               # #1
+        cli("add", "Dedup task direct", "--parent", "1")        # #2
+        cli("add", "Dedup task nested", "--parent", "2")        # #3
+        cli("add", "Proj B", "--para", "project")               # #4
+        cli("add", "Dedup task other", "--parent", "4")         # #5
+
+        # --root 1 includes subtree (#2, #3), excludes #5
+        code, out, _ = cli("-o", "json", "find", "Dedup", "--in", "title", "--root", "1", "--all")
+        assert code == 0
+        ids = [r["id"] for r in json.loads(out)]
+        assert ids == [2, 3]
+
+        # --parent 1 includes direct child only (#2)
+        code2, out2, _ = cli("-o", "json", "find", "Dedup", "--in", "title", "--parent", "1", "--all")
+        assert code2 == 0
+        ids2 = [r["id"] for r in json.loads(out2)]
+        assert ids2 == [2]
+
+    def test_find_log_hits_carry_real_log_ids(self, cli):
+        import json
+        cli("add", "Task with log hit")                         # #1
+        cli("log", "1", "found unique_needle_xyz in trace")
+        code, txt, _ = cli("--color", "never", "find", "unique_needle_xyz")
+        assert code == 0
+        assert "#L1" in txt
+        code_j, out_j, _ = cli("-o", "json", "find", "unique_needle_xyz")
+        assert code_j == 0
+        rows = json.loads(out_j)
+        assert rows[0]["matched_log_ids"] == [1]
+
+

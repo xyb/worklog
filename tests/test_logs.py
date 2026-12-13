@@ -376,6 +376,66 @@ class TestShortFlags:
         assert "past recap" in out
 
 
+class TestLogsCompactMachine:
+    """Explicit `--compact` mode on `wl logs`: enforces --tail/--limit/--no-body across
+    JSON/JSONL/TOON, stable (logged_at, id) ordering, total + next pagination, and keeps
+    legacy default JSON array unchanged."""
+
+    def test_compact_tail_no_body_and_formats(self, cli):
+        import json
+        cli("add", "task alpha")
+        for i in range(1, 7):
+            cli("log", "1", f"entry {i} " + ("body " * 30), "--date", f"2026-06-{i:02d}", "--keep-status")
+        # Legacy JSON ignores --tail and returns plain list of all 6
+        code_old, out_old, _ = cli("-o", "json", "logs", "--id", "1", "--tail", "2")
+        assert code_old == 0
+        old_rows = json.loads(out_old)
+        assert isinstance(old_rows, list) and len(old_rows) == 6
+
+        # Compact JSON honours --tail 2 and --no-body, returns pagination envelope
+        code_c, out_c, _ = cli("-o", "json", "logs", "--id", "1", "--compact", "--tail", "2", "--no-body")
+        assert code_c == 0
+        data = json.loads(out_c)
+        assert data["total"] == 6
+        assert data["shown"] == 2
+        assert data["omitted"] == 4
+        assert len(data["items"]) == 2
+        assert all("body" not in item for item in data["items"])
+        # Last 2 logs in stable chronological order (entry 5 then entry 6)
+        assert data["items"][0]["id"] < data["items"][1]["id"]
+        assert data["items"][1]["full_cmd"] == f"wl log show L{data['items'][1]['id']}"
+        # Expand exact log
+        code_s, out_s, _ = cli("log", "show", f"L{data['items'][1]['id']}")
+        assert code_s == 0 and "entry 6" in out_s
+
+        # JSONL and TOON also honour --compact
+        code_jl, out_jl, _ = cli("-o", "jsonl", "logs", "--id", "1", "--compact", "--tail", "2", "--no-body")
+        assert code_jl == 0
+        assert json.loads(out_jl.strip())["total"] == 6
+        code_t, out_t, _ = cli("-o", "toon", "logs", "--id", "1", "--compact", "--tail", "2", "--no-body")
+        assert code_t == 0 and "total: 6" in out_t
+
+    def test_compact_limit_offset_and_zero_results(self, cli):
+        import json
+        cli("add", "task beta")
+        for i in range(1, 6):
+            cli("log", "1", f"step {i}", "--date", f"2026-06-{i:02d}", "--keep-status")
+        # Page 1: limit 2, offset 0 -> next_offset 2
+        _, p1_out, _ = cli("-o", "json", "logs", "--id", "1", "--compact", "--limit", "2", "--offset", "0")
+        p1 = json.loads(p1_out)
+        assert p1["total"] == 5 and p1["shown"] == 2 and p1["next_offset"] == 2
+        # Page 2: limit 2, offset 2 -> next_offset 4
+        _, p2_out, _ = cli("-o", "json", "logs", "--id", "1", "--compact", "--limit", "2", "--offset", "2")
+        p2 = json.loads(p2_out)
+        assert p2["shown"] == 2 and p2["next_offset"] == 4
+        # No overlap between pages
+        assert {x["id"] for x in p1["items"]}.isdisjoint({x["id"] for x in p2["items"]})
+        # Zero results
+        _, z_out, _ = cli("-o", "json", "logs", "--id", "1", "--match", "nonexistent", "--compact")
+        z = json.loads(z_out)
+        assert z["total"] == 0 and z["items"] == [] and z["next_offset"] is None
+
+
 class TestLogsLimitAndIdTail:
     """--limit cap + --id --tail (from test_ux)"""
     def test_logs_limit(self, cli):

@@ -1811,6 +1811,10 @@ More: `wl help find` (vs `wl ls --tag` precise filter / `wl ls --recent` by time
     fd.add_argument("--in", dest="in_", help="comma-separated fields to search (default: all)")
     fd.add_argument("--para", choices=["area", "project", "task"],
                     help="filter by responsibility role (the type.para prop)")
+    fd.add_argument("--root", type=int, metavar="ID",
+                    help="limit search to descendants of this node (subtree)")
+    fd.add_argument("--parent", type=int, metavar="ID",
+                    help="limit search to direct children of this node")
     fd.add_argument("--limit", type=int, metavar="N", help="show only the first N (default 20; use 0 or --all for no cap)")
     fd.add_argument("--all", action="store_true", help="no row limit")
 
@@ -1902,6 +1906,10 @@ More: `wl help logs` (vs `wl day` structured view / `wl show <id>` single-node t
                     help="full log expansion, no tail truncation (overrides default tail=3)")
     lg.add_argument("--limit", type=int, metavar="N",
                     help="show only the first N logs (for non --by-task cases, to prevent flooding)")
+    lg.add_argument("--compact", action="store_true",
+                    help="bounded machine/text output: honours --tail/--limit/--offset/--no-body across json/jsonl/toon with total & next_offset")
+    lg.add_argument("--offset", type=int, default=0, metavar="N",
+                    help="with --compact: starting offset for pagination (default 0)")
 
     add_cmd(sub, "types", cmd_types, parents=[output_parent],
         help="list the type.*/date.* classification props in use + counts (raw, grouped by key)",
