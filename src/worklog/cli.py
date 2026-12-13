@@ -264,6 +264,8 @@ def _args_node_add(p):
     p.add_argument("--metric", action="append", metavar="'tag [value] [unit]'",
                    help="attach a structured datapoint (repeatable); reuses the --log carrier or makes one: "
                         "--metric 'glucose 5.4 mmol/L' / --metric checkin")
+    p.add_argument("--receipt", action="store_true",
+                   help="include structured write receipt (adds log_id in machine output and #L<id> in text)")
     return p
 
 
@@ -811,6 +813,8 @@ Inverse of wl reopen (undo DONE back to TODO).""")
     d.add_argument("ids", type=int, nargs="+", help="node id(s)")
     d.add_argument("--log", "-m", help="add a log (result / output / numbers) right before closing")
     d.add_argument("--at", help="closed_at + log use this timestamp (HH:MM / YYYY-MM-DD [HH:MM[:SS]])")
+    d.add_argument("--receipt", action="store_true",
+                   help="include structured write receipt (adds log_id in machine output and #L<id> in text)")
 
     df = add_cmd(sub, "defer", cmd_defer,
         parents=[output_parent],
@@ -923,6 +927,8 @@ Difference from wl wait: wait = paused (still planning to do); cancel = not doin
     cx.add_argument("ids", type=int, nargs="+", help="node id(s)")
     cx.add_argument("--log", "-m", help="add a log explaining why you're canceling")
     cx.add_argument("--at", help="use this timestamp for closed_at + log")
+    cx.add_argument("--receipt", action="store_true",
+                    help="include structured write receipt (adds log_id in machine output and #L<id> in text)")
 
     # link entity group: add / ls / rm with a default verb of `add`, so the
     # legacy `wl link 42 doc` still works (the parser expands it to `wl link add 42 doc`).
@@ -2184,7 +2190,7 @@ def _maybe_kick_reindex(args, con):  # pragma: no cover -- spawns a detached pro
     No-op for read commands (nothing changed), for `reindex` itself, and when disabled by config/env.
     Best-effort: any failure is swallowed — a stale index must never break the foreground command."""
     try:
-        if args.cmd == "reindex" or con.total_changes <= 0:
+        if args.cmd == "reindex" or getattr(args, "dry_run", False) or con.total_changes <= 0:
             return
         from . import config as _config
         if not _config.auto_reindex_enabled():

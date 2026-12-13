@@ -1169,6 +1169,46 @@ class TestWriteValidationParity:
         assert con.execute("SELECT COUNT(*) FROM node").fetchone()[0] == 1
         assert con.execute("SELECT deadline_date FROM node WHERE id=1").fetchone()[0] is None
 
+    def test_dry_run_does_not_kick_reindex_despite_total_changes(self, tmp_db, tmp_path, monkeypatch):
+        """Savepoint dry-run increments sqlite3 total_changes before rolling back;
+        _maybe_kick_reindex must explicitly skip args.dry_run and never spawn Popen."""
+        import json, subprocess
+        from worklog import cli as wl_cli, config as wl_config
+
+        tmp_db.ensure_db()
+        spawned = []
+        monkeypatch.setattr(wl_config, "auto_reindex_enabled", lambda: True)
+        monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: spawned.append(a))
+
+        # 1. import --dry-run
+        f_imp = tmp_path / "dry.json"
+        f_imp.write_text(json.dumps({"add": [{"title": "rolled back"}]}), encoding="utf-8")
+        con = tmp_db.db_connect()
+        args_imp = wl_cli.build_parser().parse_args(["import", str(f_imp), "--dry-run"])
+        wl_cli.HANDLERS["import"](args_imp, con)
+        assert con.total_changes > 0  # savepoint wrote then rolled back
+        wl_cli._maybe_kick_reindex(args_imp, con)
+        assert spawned == []
+        con.close()
+
+        # 2. apply --dry-run
+        f_wld = tmp_path / "dry.wld"
+        f_wld.write_text("+ [ ] rolled back\n", encoding="utf-8")
+        con2 = tmp_db.db_connect()
+        args_app = wl_cli.build_parser().parse_args(["apply", str(f_wld), "--dry-run"])
+        wl_cli.HANDLERS["apply"](args_app, con2)
+        assert con2.total_changes > 0
+        wl_cli._maybe_kick_reindex(args_app, con2)
+        assert spawned == []
+
+        # 3. real import (dry_run=False) DOES spawn reindex
+        args_real = wl_cli.build_parser().parse_args(["import", str(f_imp)])
+        wl_cli.HANDLERS["import"](args_real, con2)
+        wl_cli._maybe_kick_reindex(args_real, con2)
+        assert len(spawned) == 1
+        con2.close()
+
+
 
 
 

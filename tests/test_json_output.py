@@ -466,35 +466,54 @@ class TestWriteCommandsJson:
         assert len(rows) == 2 and {r["id"] for r in rows} == {1, 2}
         assert all("log_id" not in r for r in rows)
 
-    def test_add_and_done_with_log_return_real_log_id_receipt(self, cli):
-        """add --log and done --log return optional real log_id in JSON and #L<id> in text;
-        calls without --log preserve the legacy schema without log_id."""
-        # add without --log: no log_id key
-        plain = _j(cli, "add", "no log task", "-o", "json")
-        assert "log_id" not in plain
+    def test_add_done_cancel_explicit_receipt_and_legacy_compat(self, cli):
+        """--receipt adds real log_id (JSON) and #L<id> (text) across add/done/cancel;
+        without --receipt, legacy --log output bytes and fields remain unchanged."""
+        # 1. Legacy calls (no --receipt): no log_id in JSON, no #L in text
+        legacy_add = _j(cli, "add", "legacy task", "--log", "kickoff", "-o", "json")
+        assert "log_id" not in legacy_add
+        code_lt, out_lt, _ = cli("add", "legacy text", "--log", "note")
+        assert code_lt == 0 and " + log  @" in out_lt and "#L" not in out_lt
 
-        # add with --log: returns real log_id
-        d_add = _j(cli, "add", "logged task", "--log", "kickoff note", "-o", "json")
-        assert isinstance(d_add.get("log_id"), int)
-        shown = _j(cli, "log", "show", f"L{d_add['log_id']}", "-o", "json")
-        assert shown["body"] == "kickoff note" and shown["node_id"] == d_add["id"]
+        legacy_done = _j(cli, "done", str(legacy_add["id"]), "--log", "done note", "-o", "json")
+        assert len(legacy_done) == 1 and "log_id" not in legacy_done[0]
+        code_dt, out_dt, _ = cli("done", "2", "--log", "done text")
+        assert code_dt == 0 and out_dt.strip().endswith("+ log") and "#L" not in out_dt
 
-        # text receipt also shows #L<id>
-        code_t, out_t, _ = cli("add", "text task", "--log", "hello")
-        assert code_t == 0 and "+ log #L" in out_t
+        cli("add", "legacy cancel")  # #3
+        legacy_cancel = _j(cli, "cancel", "3", "--log", "drop", "-o", "json")
+        assert len(legacy_cancel) == 1 and "log_id" not in legacy_cancel[0]
 
-        # done --log returns per-node real log_id
-        rows = _j(cli, "done", str(plain["id"]), str(d_add["id"]), "--log", "shipped", "-o", "json")
-        assert len(rows) == 2
-        for r in rows:
+        # 2. Explicit --receipt on add / done / cancel
+        r_add = _j(cli, "add", "receipt task", "--log", "kickoff 2", "--receipt", "-o", "json")
+        assert isinstance(r_add.get("log_id"), int)
+        shown = _j(cli, "log", "show", f"L{r_add['log_id']}", "-o", "json")
+        assert shown["body"] == "kickoff 2" and shown["node_id"] == r_add["id"]
+
+        r_add_nolog = _j(cli, "add", "receipt no log", "--receipt", "-o", "json")
+        assert "log_id" in r_add_nolog and r_add_nolog["log_id"] is None
+
+        code_rt, out_rt, _ = cli("add", "receipt text", "--log", "hi", "--receipt")
+        assert code_rt == 0 and "+ log #L" in out_rt
+
+        r_done = _j(cli, "done", str(r_add["id"]), str(r_add_nolog["id"]), "--log", "shipped", "--receipt", "-o", "json")
+        assert len(r_done) == 2
+        for r in r_done:
             assert isinstance(r.get("log_id"), int)
             lg = _j(cli, "log", "show", f"L{r['log_id']}", "-o", "json")
             assert lg["body"] == "shipped" and lg["node_id"] == r["id"]
 
+        cli("add", "cancel receipt")  # #7
+        r_cancel = _j(cli, "cancel", "7", "--log", "dropped", "--receipt", "-o", "json")
+        assert len(r_cancel) == 1 and isinstance(r_cancel[0].get("log_id"), int)
+        lg_c = _j(cli, "log", "show", f"L{r_cancel[0]['log_id']}", "-o", "json")
+        assert lg_c["body"] == "dropped" and lg_c["node_id"] == 7
+
         # done --log whitespace-only rejected before mutating status
-        cli("add", "open task")  # #4
-        c_bad, _, e_bad = cli("done", "4", "--log", "   ")
+        cli("add", "open task")  # #8
+        c_bad, _, e_bad = cli("done", "8", "--log", "   ")
         assert c_bad != 0 and "empty" in e_bad.lower()
+
 
 
 

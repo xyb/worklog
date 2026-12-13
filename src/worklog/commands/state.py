@@ -219,7 +219,7 @@ def _add_log_and_metrics(con, node_id, args, at_ts):
             created_log_id = Log.insert(con, {"node_id": node_id, "logged_at": at_ts, "body": log_body.strip()})
         else:
             created_log_id = _insert_log(con, node_id, log_body.strip())
-        log_hint = f" + log #L{created_log_id}"
+        log_hint = f" + log #L{created_log_id}" if getattr(args, "receipt", False) else " + log"
     metric_hint = ""
     specs = getattr(args, "metric", None)
     if specs:
@@ -338,7 +338,7 @@ def cmd_add(args, con):
     con.commit()
     from .query import _node_summary_view
     result = _node_summary_view(con, Node.get(con, node_id))
-    if created_log_id is not None:
+    if getattr(args, "receipt", False):
         from dataclasses import asdict
         result = {**asdict(result), "log_id": created_log_id}
     st = (" " + _c(f"[{status}]", _STATUS_STYLE.get(status, "todo"))) if status else ""
@@ -1628,6 +1628,7 @@ def _bulk_status_change(con, args, new_status, *, close=False, reopen=False, msg
     con.commit()
     label = msg or ("reopened → " + new_status if reopen else "→ " + new_status)
     note = f" @{_tu.utc_to_local(at_ts)[11:16]}" if at_ts else ""
+    receipt = bool(getattr(args, "receipt", False))
     from .query import _node_summary_view
     from dataclasses import asdict
     result = []
@@ -1635,14 +1636,17 @@ def _bulk_status_change(con, args, new_status, *, close=False, reopen=False, msg
         if not n:
             continue
         summary = _node_summary_view(con, n)
-        if n["id"] in log_ids:
-            result.append({**asdict(summary), "log_id": log_ids[n["id"]]})
+        if receipt:
+            result.append({**asdict(summary), "log_id": log_ids.get(n["id"])})
         else:
             result.append(summary)
 
     def _render():
         for nid in ids:
-            lhint = f" + log #L{log_ids[nid]}" if nid in log_ids else ""
+            if nid in log_ids:
+                lhint = f" + log #L{log_ids[nid]}" if receipt else " + log"
+            else:
+                lhint = ""
             out(f"✓ #{nid} {label}{note}{lhint}")
 
     return TextRenderable(result, _render)
