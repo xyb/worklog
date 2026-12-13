@@ -164,9 +164,9 @@ class TestProjectOverview:
 
     def _seed_project(self, cli):
         cli("add", "Core Platform", "--para", "project", "-p", "A", "-t", "work", "-t", "plat")  # #1
-        # Add 15 own project logs (so overview --logs 2 actually bounds them)
-        for i in range(1, 16):
-            cli("log", "1", f"project milestone {i} " + ("detail " * 20), "--date", f"2026-06-{i:02d}", "--keep-status")
+        # Two more project logs than the preview limit.
+        for i in range(1, 5):
+            assert cli("log", "1", f"project milestone {i} " + ("detail " * 80), "--keep-status")[0] == 0
         # Direct children: 2 DOING, 1 WAIT, 2 DONE, 2 TODO
         cli("add", "Direct doing 1", "--parent", "1", "-p", "A")    # #2
         cli("log", "2", "working on API", "--date", "2026-06-20")
@@ -231,11 +231,11 @@ class TestProjectOverview:
         assert isinstance(lid_9, int)
         code_l, out_l, _ = cli("log", "show", f"L{lid_9}")
         assert code_l == 0 and "deepest recent update" in out_l
-        # E: project's own recent logs (2 of 15)
+        # E: project's own recent logs (2 of 4)
         plogs = data["recent_logs"]
-        assert plogs["total"] == 15
+        assert plogs["total"] == 4
         assert plogs["shown"] == 2
-        assert plogs["omitted"] == 13
+        assert plogs["omitted"] == 2
         assert plogs["items"][0]["full_cmd"] == f"wl log show L{plogs['items'][0]['id']}"
 
     def test_overview_text_jsonl_toon_and_missing_node(self, cli):
@@ -254,30 +254,16 @@ class TestProjectOverview:
         code_err, _, _ = cli("overview", "99999")
         assert code_err != 0
 
-    def test_overview_reduces_reads_and_bytes_vs_show(self, cli, tmp_db):
-        """wl overview uses fewer SQL queries and fewer UTF-8 bytes than wl show."""
-        pid = self._seed_project(cli)
-        con = tmp_db.db_connect()
-
-        def _measure(argv):
-            queries = []
-            con.set_trace_callback(queries.append)
-            try:
-                from worklog import cli as wl_cli
-                import io, contextlib
-                buf = io.StringIO()
-                p = wl_cli.build_parser()
-                ns = p.parse_args(argv)
-                with contextlib.redirect_stdout(buf):
-                    wl_cli.HANDLERS[ns.cmd](ns, con)
-                return len(queries), len(buf.getvalue().encode("utf-8"))
-            finally:
-                con.set_trace_callback(None)
-
-        show_q, show_b = _measure(["show", str(pid), "--all-timeline"])
-        ov_q, ov_b = _measure(["overview", str(pid)])
-        assert ov_q < show_q, f"expected fewer SQL queries: overview={ov_q} vs show={show_q}"
-        assert ov_b < show_b, f"expected fewer UTF-8 bytes: overview={ov_b} vs show={show_b}"
+    def test_overview_reduces_reads_and_bytes_vs_show(self, cli, measured_stdout):
+        """Compare UTF-8 stdout for the same project, retaining the latest log."""
+        project = str(self._seed_project(cli))
+        full, full_queries = measured_stdout("--log-format", "full", "show", project, "--all-timeline")
+        overview, overview_queries = measured_stdout("overview", project)
+        assert "project milestone 4" in full and "project milestone 4" in overview
+        assert "project milestone 1" in full and "project milestone 1" not in overview
+        assert "project logs (2/4)" in overview and "direct children (7)" in overview
+        assert overview_queries < full_queries
+        assert len(overview.encode()) * 2 < len(full.encode())
 
     def test_overview_color_always_escapes_status_marker_and_markup(self, cli):
         """Real Rich color output renders DOING [/] and markup-bearing titles without MarkupError."""

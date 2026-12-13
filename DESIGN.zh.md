@@ -433,6 +433,10 @@ out(_c("✓", "done") + " " + _c(f"#{id}", "id") + " " + _c(title))
 - **`wl logs --group day [--by ...]`** 复用 `_render_day_group`：先按日期 header 分组，每天内同 `wl day` 结构
 - **`wl logs` 默认时间窗**：无 `--id`/`--date`/`--since`/`--match` 时只列**最近 `--days`（默认 7）天**，防全量刷屏（数据涨上来还能用）；`--since`/`--until`/`--date` 显式覆盖。窗口比的是 `logged_at` 的**本地**日历日（`local_day_sql`），不是库存 UTC 日期。`--id` 可多个节点。`--match` 按正文子串，不给窗口就搜全部历史。`--log-format full` 打出完整标题、tag（空则 `note`）、正文（换行保留）。文本和 `-o json` 的 `logged_at` 都是本地时间到秒。
 - **`wl logs --compact` 有界输出与分页**：未加 `--compact` 时 `-o json` 保持原有全量数组契约不变。启用 `--compact` 后，未指定条数参数默认最多返回 10 条，显式 `--limit 0` 返回全量，输出 `{total, shown, omitted, offset, next_offset, items}` 并附每条 `full_cmd`（`wl log show L<id>`）。正向续页按 `(logged_at, id)` 升序使用 `--limit` / `--offset`；`--tail N` 取最新 N 条并还原升序，不可与 `--limit` 或 `--offset` 混用。无 `--match` 且无节点属性过滤时走 SQL `COUNT(*)` + `LIMIT/OFFSET`（或 `--tail` 倒排 `DESC LIMIT`），`--no-body` 不查 `log.body`；组合 `--match --no-body` 时仍需读取 `log.body` 做 `casefold` 匹配，仅在输出中省略正文。
+- `logs --compact` 只返回平铺的日志。按任务或日期分组时使用普通视图。
+- `find` 默认按字面匹配子串。`--wildcards` 启用 SQL LIKE 通配符。`--limit` 限制节点数。`--log-limit` 和 `--log-offset` 按日志 ID 升序对每个节点的命中编号和预览分页，返回总数、省略数和下一页偏移量。
+- `overview --limit` 分别限制直属活跃任务和最近后代的展示条数。统计包含全部匹配项。`--logs` 单独控制当前节点的日志预览。
+- `day --overview` 将当天已签到的周期任务计入目标进度。任务仍处于未关闭状态，当天的待办列表和可执行任务优先级统计会排除它。
 
 改 day/logs 渲染或分组维度时，`_node_bucket` / `_node_project` / `_node_plan` / `_sec_group` / `_sec_sort_key` / `_render_day_group` / `cmd_day` / `cmd_logs` 同步。
 

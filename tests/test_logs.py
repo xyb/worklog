@@ -438,37 +438,44 @@ class TestLogsCompactMachine:
     def test_compact_default_limit_10_and_explicit_limit_0_and_legacy_unchanged(self, cli):
         import json
         cli("add", "task long")
-        for i in range(1, 14):
-            cli("log", "1", f"long entry {i} " + ("x" * 200), "--date", f"2026-06-{i:02d}", "--keep-status")
+        for i in range(1, 13):
+            assert cli("log", "1", f"long entry {i} " + ("x" * 1024), "--keep-status")[0] == 0
 
-        # Legacy non-compact JSON still returns all 13 as a plain list
+        # Legacy non-compact JSON still returns all 12 as a plain list
         code_legacy, out_legacy, _ = cli("-o", "json", "logs", "--id", "1")
         assert code_legacy == 0
         legacy = json.loads(out_legacy)
-        assert isinstance(legacy, list) and len(legacy) == 13
+        assert isinstance(legacy, list) and len(legacy) == 12
 
         # Bare --compact defaults to 10 items with stable next_offset
         code1, out1, _ = cli("-o", "json", "logs", "--id", "1", "--compact")
         assert code1 == 0
         p1 = json.loads(out1)
-        assert p1["total"] == 13 and p1["shown"] == 10 and p1["omitted"] == 3
+        assert p1["total"] == 12 and p1["shown"] == 10 and p1["omitted"] == 2
         assert p1["offset"] == 0 and p1["next_offset"] == 10
 
-        # Next page via --offset 10 returns remaining 3 with no overlap
+        # Next page via --offset 10 returns remaining 2 with no overlap
         code2, out2, _ = cli("-o", "json", "logs", "--id", "1", "--compact", "--offset", "10")
         assert code2 == 0
         p2 = json.loads(out2)
-        assert p2["total"] == 13 and p2["shown"] == 3 and p2["omitted"] == 10
+        assert p2["total"] == 12 and p2["shown"] == 2 and p2["omitted"] == 10
         assert p2["offset"] == 10 and p2["next_offset"] is None
         ids1 = [x["id"] for x in p1["items"]]
         ids2 = [x["id"] for x in p2["items"]]
-        assert set(ids1).isdisjoint(ids2) and len(ids1) + len(ids2) == 13
+        assert ids1 + ids2 == [row["id"] for row in legacy]
+        assert [item["body"] for item in p1["items"]] == [row["body"] for row in legacy[:10]]
+        code, brief, _ = cli("-o", "json", "logs", "--id", "1", "--compact", "--no-body")
+        assert code == 0
+        items = json.loads(brief)["items"]
+        assert [item["id"] for item in items] == ids1 and all("body" not in item for item in items)
+        assert len(out1.encode()) < len(out_legacy.encode())
+        assert len(brief.encode()) * 4 < len(out_legacy.encode())
 
-        # Explicit --limit 0 returns all 13
+        # Explicit --limit 0 returns all 12
         code_all, out_all, _ = cli("-o", "json", "logs", "--id", "1", "--compact", "--limit", "0")
         assert code_all == 0
         all_data = json.loads(out_all)
-        assert all_data["total"] == 13 and all_data["shown"] == 13
+        assert all_data["total"] == 12 and all_data["shown"] == 12
         assert all_data["omitted"] == 0 and all_data["next_offset"] is None
 
     def test_compact_tail_rejects_limit_or_offset_and_tail_zero(self, cli):

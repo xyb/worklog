@@ -597,30 +597,16 @@ class TestDayOverview:
         old_data = json.loads(out_old)
         assert "tasks" in old_data and "counts" not in old_data
 
-    def test_overview_reduces_query_reads_and_bytes(self, cli, tmp_db):
-        """Overview executes fewer SQL queries and produces fewer UTF-8 bytes than full wl day."""
+    def test_overview_reduces_query_reads_and_bytes(self, cli, measured_stdout):
+        """Compare UTF-8 stdout for the same day with two tasks beyond the default cap."""
         target, _ = self._seed_day(cli)
-        con = tmp_db.db_connect()
-
-        def _measure(argv):
-            queries = []
-            con.set_trace_callback(queries.append)
-            try:
-                from worklog import cli as wl_cli
-                import io, contextlib
-                buf = io.StringIO()
-                p = wl_cli.build_parser()
-                ns = p.parse_args(argv)
-                with contextlib.redirect_stdout(buf):
-                    wl_cli.HANDLERS[ns.cmd](ns, con)
-                return len(queries), len(buf.getvalue().encode("utf-8"))
-            finally:
-                con.set_trace_callback(None)
-
-        full_q, full_b = _measure(["day", target])
-        ov_q, ov_b = _measure(["day", target, "--overview", "--limit", "5"])
-        assert ov_q < full_q, f"expected fewer SQL queries: overview={ov_q} vs full={full_q}"
-        assert ov_b < full_b, f"expected fewer UTF-8 bytes: overview={ov_b} vs full={full_b}"
+        full, full_queries = measured_stdout("day", target)
+        overview, overview_queries = measured_stdout("day", target, "--overview")
+        assert "Planned task 02" in full and "Planned task 02" in overview
+        assert "verbose progress note" in full and "verbose progress note" not in overview
+        assert "10/12 shown" in overview and "check-ins 1/2" in overview
+        assert overview_queries < full_queries
+        assert len(overview.encode()) * 2 < len(full.encode())
 
     def test_overview_checked_in_goal_is_open_but_not_actionable(self, cli):
         import json

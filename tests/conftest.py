@@ -105,3 +105,24 @@ def cli(tmp_db):
     def _run(*args):
         return run_cli(tmp_db, *args)
     return _run
+
+
+@pytest.fixture
+def measured_stdout(cli, tmp_db, monkeypatch):
+    """Capture actual CLI stdout and SQL count from the isolated test database."""
+    statements = []
+    connect = tmp_db.db_connect
+
+    def traced_connect():
+        con = connect()
+        con.set_trace_callback(statements.append)
+        return con
+
+    def measure(*args):
+        statements.clear()
+        code, stdout, error = cli(*args)
+        assert code == 0, error
+        return stdout, len(statements)
+
+    monkeypatch.setattr(tmp_db, "db_connect", traced_connect)
+    return measure

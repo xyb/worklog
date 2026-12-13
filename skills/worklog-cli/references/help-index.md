@@ -10,12 +10,13 @@ The commands called most often. Run the example. Open the topic when the flags a
 | `wl overview 42` | bounded project overview (direct/subtree/tag-linked, recent items, logs) | `wl overview -h` |
 | `wl -q ls --ids 42` | node identity and state | `wl help ls` |
 | `wl -q show 42` | node description and associations | `wl help show` |
-| `wl logs --id 42 --compact --tail 5 --no-body -o json` | bounded machine logs with `total` and `next_offset` | `wl help logs` |
+| `wl logs --id 42 --compact --tail 5 --no-body -o json` | latest five logs and full count | `wl help logs` |
 | `wl logs --id 42 --tail 1 --log-format full --no-brief` | latest full log, newlines kept | `wl help logs` |
 | `wl log show L100` | one log | `wl help log` |
 | `wl log 42 "drafted the intro" --keep-status` | write a log; leave status | `wl help log` |
 | `wl query "release notes" --limit 5` | discover ranked candidates | `wl help query` |
-| `wl find "release notes" --in title --root 42 --all` | scoped title matches (`matched_log_ids` on log hits) | `wl help find` |
+| `wl find "release notes" --in title --root 42 --all` | literal title search by default | `wl help find` |
+| `wl find notes --in log --log-limit 2 -o json` | per-node log pages | `wl help find` |
 | `wl agent 42` | bind this session | `wl help agent` |
 | `wl add "ship the report" -p A -t work --parent 7` | new task; priority A; tag work; parent 7 | `wl help add` |
 | `wl link 42 "release notes"` | attach a vault doc, no `.md` | `wl help link` |

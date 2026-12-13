@@ -182,6 +182,10 @@ class TestFindScopeAndLogIds:
         ids = [r["id"] for r in json.loads(out)]
         assert ids == [2, 3]
 
+        code, unscoped, _ = cli("-o", "json", "find", "Dedup", "--in", "title", "--all")
+        assert code == 0 and [row["id"] for row in json.loads(unscoped)] == [2, 3, 5]
+        assert len(out.encode()) < len(unscoped.encode())
+
         # --parent 1 includes direct child only (#2)
         code2, out2, _ = cli("-o", "json", "find", "Dedup", "--in", "title", "--parent", "1", "--all")
         assert code2 == 0
@@ -223,7 +227,7 @@ class TestFindPages:
         import json
         cli('add', 'first', '-p', 'A')
         cli('add', 'second', '-p', 'B')
-        for body in ('hit one', 'miss', 'hit two', 'hit three'):
+        for body in ('hit one', 'miss', 'hit two', 'hit three with enough context for a preview'):
             cli('log', '1', body)
         cli('log', '2', 'hit four')
         args = ('find', 'hit', '--limit', '1')
@@ -238,7 +242,9 @@ class TestFindPages:
         assert second['matched_log_next_offset'] is None
         text = cli(*page)[1]
         assert text.count('log: ') == 2 and 'three' not in text and '--log-offset 2' in text
-        assert 'three' in cli(*page, '--log-offset', '2')[1]
+        full = cli(*args)[1]
+        assert 'three' in full and 'three' in cli(*page, '--log-offset', '2')[1]
+        assert '#L1 ' in text and '#L3 ' in text and len(text.encode()) < len(full.encode())
         both = json.loads(cli('find', 'hit', '--log-limit', '2', '-o', 'json')[1])
         assert [row['matched_log_ids'] for row in both] == [[1, 3], [5]]
         assert both[1]['matched_log_next_offset'] is None
