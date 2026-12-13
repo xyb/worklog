@@ -228,7 +228,7 @@ class TestRecapDiff:
         import json
         import re
         monkeypatch.setenv("COLUMNS", "160")
-        literal = "[/] [red]text[/red] [[doc]]"
+        literal = "[/] [red]text[/red] [[doc]]\\"
         cli("add", literal if surface == "target" else "Task")
         if surface == "diff":
             self._stale_recap(cli, tmp_db)

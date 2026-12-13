@@ -325,6 +325,15 @@ def _goal_progress(con, node_id, body, rows=None):
     return f" [{done}/{total}] {emoji}"
 
 
+def _goal_text(text):
+    # Rich escapes a final backslash for a closing tag, even on unstyled text.
+    # Give each trailing backslash its own closing tag, with no visible styling.
+    body = text.rstrip("\\")
+    if body == text:
+        return _c(text)
+    return _c(body) + _c("\\", "default") * (len(text) - len(body))
+
+
 def _goal_target_marker(target):
     """Show a checked-in target as done while preserving terminal markers."""
     status = target["status"]
@@ -346,7 +355,7 @@ def _emit_goal_targets(con, node_id, indent="     ", rows=None):
         prefix_plain = f"{indent}{n}. {mk_plain} #{r['id']} "
         title = _truncate_log_body(r["title"], indent_cols=_display_width(prefix_plain), full=False)
         mk = _c(mk_plain, style)
-        out(f"{indent}{n}. " + mk + " " + _c(f"#{r['id']}", "id") + " " + _c(title))
+        out(f"{indent}{n}. " + mk + " " + _c(f"#{r['id']}", "id") + " " + _goal_text(title))
 
 
 def _month_node_for_date(con, target):
@@ -766,7 +775,7 @@ def _render_day_overview(data, capped=None):
         out(_c("🎯 " + data["goal"] + prog_str, "meta"))
         for gt in data.get("goal_targets", []):
             mk = _c(*_goal_target_marker(gt))
-            out("  " + mk + " " + _c(f"#{gt['id']}", "id") + " " + _c(gt["title"]))
+            out("  " + mk + " " + _c(f"#{gt['id']}", "id") + " " + _goal_text(gt["title"]))
 
     # counts
     c = data["counts"]
